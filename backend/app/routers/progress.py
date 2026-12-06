@@ -1,11 +1,10 @@
 from datetime import datetime, timezone
-from typing import Optional
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import Flashcard, ProgressEntry, User
-from app.dependencies.auth import get_optional_user
+from app.db.models import Flashcard, ProgressEntry
+from app.dependencies import require_authenticated_persistence
 from app.schemas.progress import (
     ProgressEntryCreate,
     ProgressEntryResponse,
@@ -13,26 +12,25 @@ from app.schemas.progress import (
     TopicPerformance,
 )
 
-router = APIRouter(prefix="/api/progress", tags=["Progress & Analytics"])
+router = APIRouter(
+    prefix="/api/progress",
+    tags=["Progress & Analytics"],
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 
 
 @router.get("/stats", response_model=ProgressStatsResponse)
 def get_progress_stats(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Aggregate real study analytics across Reading, Exam, and Interview modes."""
     query = db.query(ProgressEntry)
-    if current_user:
-        query = query.filter(ProgressEntry.user_id == current_user.id)
 
     entries = query.order_by(ProgressEntry.date.desc()).all()
 
     # Flashcards due today
     now = datetime.now(timezone.utc)
     fc_query = db.query(Flashcard)
-    if current_user:
-        fc_query = fc_query.filter(Flashcard.user_id == current_user.id)
     cards_due_today = fc_query.filter(Flashcard.next_review_date <= now).count()
 
     total_study_time_min = 0
@@ -120,11 +118,9 @@ def get_progress_stats(
 def record_activity(
     body: ProgressEntryCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Record an incremental learning action (article read, flashcard reviewed, question solved)."""
     entry = ProgressEntry(
-        user_id=current_user.id if current_user else None,
         date=datetime.now(timezone.utc),
         mode=body.mode,
         activity_type=body.activityType,
@@ -141,12 +137,9 @@ def record_activity(
 @router.post("/reset", status_code=status.HTTP_204_NO_CONTENT)
 def reset_progress(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Reset learning analytics."""
     query = db.query(ProgressEntry)
-    if current_user:
-        query = query.filter(ProgressEntry.user_id == current_user.id)
     query.delete(synchronize_session=False)
     db.commit()
     return None

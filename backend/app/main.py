@@ -7,7 +7,6 @@ from app.core.config import settings
 from app.db.database import init_db
 from app.routers import (
     health,
-    auth,
     bookmarks,
     notes,
     annotations,
@@ -57,7 +56,6 @@ app.add_middleware(
 
 # Include Routers
 app.include_router(health.router)
-app.include_router(auth.router)
 app.include_router(bookmarks.router)
 app.include_router(notes.router)
 app.include_router(annotations.router)

@@ -59,16 +59,9 @@ export async function apiFetch<T>(
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${baseUrl}${cleanPath}`;
 
-  const token = await storage.get<string>('anvil_auth_token', '');
-  const authHeader = token
-    ? `Bearer ${token}`
-    : config.apiKey
-    ? `Bearer ${config.apiKey}`
-    : '';
-
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(authHeader ? { Authorization: authHeader } : {}),
+    ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
     ...((options.headers as Record<string, string>) || {}),
   };
 

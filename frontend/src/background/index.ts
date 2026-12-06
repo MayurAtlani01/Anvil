@@ -392,18 +392,16 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
     const { path, options } = message as any;
     (async () => {
       try {
-        const cfg = await chrome.storage.local.get(['anvil_api_config', 'anvil_auth_token']);
+        const cfg = await chrome.storage.local.get(['anvil_api_config']);
         const config = cfg.anvil_api_config || {};
-        const token = cfg.anvil_auth_token || '';
         const baseUrl = (config.backendUrl && config.backendUrl.trim())
           ? config.backendUrl.trim().replace(/\/+$/, '')
           : 'http://127.0.0.1:8000';
         const cleanPath = path.startsWith('/') ? path : `/${path}`;
         const url = `${baseUrl}${cleanPath}`;
-        const authHeader = token ? `Bearer ${token}` : (config.apiKey ? `Bearer ${config.apiKey}` : '');
         const headers = {
           'Content-Type': 'application/json',
-          ...(authHeader ? { Authorization: authHeader } : {}),
+          ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
           ...((options?.headers) || {}),
         };
         const resp = await fetch(url, {

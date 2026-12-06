@@ -19,11 +19,6 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = "postgresql+psycopg://postgres:postgres@localhost:5432/anvil_db"
 
-    # Security & JWT
-    SECRET_KEY: str = "anvil-insecure-secret-key-for-development-only-change-in-prod"
-    ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 hours
-
     # CORS
     CORS_ORIGINS: Union[str, List[str]] = [
         "http://localhost:5173",

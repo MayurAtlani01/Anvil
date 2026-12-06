@@ -19,3 +19,4 @@ def test_openapi_docs_endpoint(client):
     data = res.json()
     assert "openapi" in data
     assert "paths" in data
+    assert not any(path.startswith("/api/auth") for path in data["paths"])

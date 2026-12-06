@@ -241,14 +241,12 @@ export class RealAIService implements AIService {
     count: number = 2
   ): Promise<Array<{ front: string; back: string; difficulty: 'easy' | 'medium' | 'hard' }>> {
     const baseUrl = await this.getBaseUrl();
-    const token = await storage.get<string>('anvil_auth_token', '');
     const config = await this.getConfig();
 
     const response = await fetch(`${baseUrl}/api/flashcards/generate`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
       },
       body: JSON.stringify({ text, count }),
@@ -276,14 +274,12 @@ export class RealAIService implements AIService {
     rubrics?: string[]
   ): Promise<AnswerFeedback> {
     const baseUrl = await this.getBaseUrl();
-    const token = await storage.get<string>('anvil_auth_token', '');
     const config = await this.getConfig();
 
     const response = await fetch(`${baseUrl}/api/interview/evaluate`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
       },
       body: JSON.stringify({ questionTitle, questionPrompt, answerText, rubrics }),

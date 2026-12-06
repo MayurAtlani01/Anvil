@@ -41,7 +41,7 @@ This guide describes how to load, run, and test the **Anvil Learning Assistant**
   - **Bookmarks (Bookmark Icon)**: Shows real bookmarks created by the user across pages and questions.
   - **Flashcards (Brain Icon)**: Starts empty until user creates flashcards; executes the SuperMemo SM-2 Spaced Repetition queue on real cards.
   - **Progress (Chart Icon)**: Displays "No study progress recorded yet" until user completes study actions, tracking real time and mastered cards.
-  - **Settings (Gear Icon)**: Configure backend API endpoint URL and authorization tokens.
+  - **Settings (Gear Icon)**: Configure backend API endpoint URL and optional AI service API key.
 
 ### Surface C: In-Page Content Script (Selection Toolbar & Highlights)
 1. Open any web page.
