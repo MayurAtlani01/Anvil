@@ -1,270 +1,184 @@
-def test_mode_isolation_exam_vs_interview(client):
-    # 1. Create an Exam question
-    exam_q = client.post(
-        "/api/exam/pyqs",
-        json={
-            "title": "Solve Recurrence Relation via Master Theorem",
-            "prompt": "T(n) = 2T(n/2) + O(n). Find asymptotic complexity.",
-            "category": "math",
-            "subject": "Computer Science",
-            "topic": "Algorithms",
-            "difficulty": "medium",
-            "year": 2024,
-            "tags": ["dsa", "recurrence"],
-        },
-    )
-    assert exam_q.status_code == 201
-    exam_q_id = exam_q.json()["id"]
+from app.db.models import Formula, InterviewSession, Question, ResumeAnalysis, RevisionNote
 
-    # 2. Create an Interview question
-    interview_q = client.post(
-        "/api/interview/questions",
-        json={
-            "title": "Design a Distributed Rate Limiter",
-            "prompt": "Design a low-latency rate limiter handling 100k requests/sec across 5 global regions.",
-            "category": "system_design",
-            "difficulty": "hard",
-            "tags": ["system_design", "redis", "concurrency"],
-        },
-    )
-    assert interview_q.status_code == 201
-    interview_q_id = interview_q.json()["id"]
 
-    # 3. Query Exam PYQs: MUST contain exam question, MUST NOT contain interview question
-    exam_list = client.get("/api/exam/pyqs").json()
+def test_curated_library_mode_isolation_and_privacy(client, db_session):
+    """Curated (user_id=None) items stay mode-isolated and never leak user-owned records."""
+    lib_exam_q = Question(
+        user_id=None,
+        title="Solve Recurrence Relation via Master Theorem",
+        prompt="T(n) = 2T(n/2) + O(n). Find asymptotic complexity.",
+        mode="exam",
+        category="math",
+        subject="Computer Science",
+        topic="Algorithms",
+        difficulty="medium",
+        year=2024,
+        tags=["dsa", "recurrence"],
+    )
+    private_exam_q = Question(
+        user_id="usr_private_1",
+        title="Private User Exam Question",
+        prompt="Secret user PYQ",
+        mode="exam",
+        category="math",
+        subject="PrivateSubject",
+        topic="PrivateTopic",
+        difficulty="hard",
+    )
+    lib_interview_q = Question(
+        user_id=None,
+        title="Design a Distributed Rate Limiter",
+        prompt="Design a low-latency rate limiter handling 100k requests/sec across 5 regions.",
+        mode="interview",
+        category="system_design",
+        difficulty="hard",
+        tags=["system_design", "redis"],
+    )
+    private_interview_q = Question(
+        user_id="usr_private_1",
+        title="Private User Interview Question",
+        prompt="Secret user interview prompt",
+        mode="interview",
+        category="system_design",
+        difficulty="hard",
+    )
+    lib_formula = Formula(
+        user_id=None,
+        name="Bayes' Theorem",
+        subject="Probability",
+        topic="Bayesian Inference",
+        formula="P(A|B) = [P(B|A) * P(A)] / P(B)",
+        explanation="Calculates conditional probability of event A given event B.",
+        variables=[{"symbol": "P(A|B)", "meaning": "Posterior probability"}],
+        example="Medical diagnostic screening test accuracy calculation.",
+        difficulty="medium",
+    )
+    private_formula = Formula(
+        user_id="usr_private_1",
+        name="Private User Formula",
+        subject="SecretFormulaSubject",
+        topic="SecretFormulaTopic",
+        formula="x = y",
+        explanation="Private",
+        variables=[],
+        example="Private",
+    )
+    db_session.add_all(
+        [
+            lib_exam_q,
+            private_exam_q,
+            lib_interview_q,
+            private_interview_q,
+            lib_formula,
+            private_formula,
+        ]
+    )
+    db_session.commit()
+
+    # 1. Curated Exam PYQs exclude interview questions and private user PYQs
+    exam_list = client.get("/api/exam/pyqs/library").json()
     exam_ids = [q["id"] for q in exam_list]
-    assert exam_q_id in exam_ids
-    assert interview_q_id not in exam_ids
+    assert lib_exam_q.id in exam_ids
+    assert lib_interview_q.id not in exam_ids
+    assert private_exam_q.id not in exam_ids
+    assert all(q["isLibrary"] is True for q in exam_list)
 
-    # 4. Query Interview Questions: MUST contain interview question, MUST NOT contain exam question
-    interview_list = client.get("/api/interview/questions").json()
-    interview_ids = [q["id"] for q in interview_list]
-    assert interview_q_id in interview_ids
-    assert exam_q_id not in interview_ids
+    # 2. Private exam PYQ cannot be fetched by ID
+    assert client.get(f"/api/exam/pyqs/{lib_exam_q.id}").status_code == 200
+    assert client.get(f"/api/exam/pyqs/{private_exam_q.id}").status_code == 404
 
+    # 3. Curated Formulas exclude private user formulas
+    formula_list = client.get("/api/exam/formulas/library").json()
+    formula_ids = [f["id"] for f in formula_list]
+    assert lib_formula.id in formula_ids
+    assert private_formula.id not in formula_ids
 
-def test_anvil_library_vs_my_pyqs_and_formulas(client):
-    # 1. Add PYQ
-    pyq_res = client.post(
-        "/api/exam/pyqs",
-        json={
-            "title": "Merge Sort Invariant",
-            "prompt": "Explain divide-and-conquer invariant for 2-way merge sort.",
-            "subject": "Algorithms",
-            "topic": "Sorting",
-            "difficulty": "easy",
-        },
-    )
-    assert pyq_res.status_code == 201
-    pyq_data = pyq_res.json()
-    assert "isLibrary" in pyq_data
-
-    # Library filter vs My filter
-    lib_pyqs = client.get("/api/exam/pyqs?scope=library").json()
-    assert isinstance(lib_pyqs, list)
-
-    # 2. Add Formula
-    f_res = client.post(
-        "/api/exam/formulas",
-        json={
-            "name": "Bayes' Theorem",
-            "subject": "Probability",
-            "topic": "Bayesian Inference",
-            "formula": "P(A|B) = [P(B|A) * P(A)] / P(B)",
-            "explanation": "Calculates conditional probability of event A given event B.",
-            "variables": [
-                {"symbol": "P(A|B)", "meaning": "Posterior probability"},
-                {"symbol": "P(B|A)", "meaning": "Likelihood"},
-            ],
-            "example": "Medical diagnostic screening test accuracy calculation.",
-            "difficulty": "medium",
-        },
-    )
-    assert f_res.status_code == 201
-    f_data = f_res.json()
-    assert "isLibrary" in f_data
-
-    # Query formulas library endpoint
-    lib_formulas = client.get("/api/exam/formulas/library").json()
-    assert isinstance(lib_formulas, list)
-
-    # Query subjects and topics
+    # 4. Subjects and topics only reflect curated library items
     subjects = client.get("/api/exam/subjects").json()
     assert "Probability" in subjects
+    assert "PrivateSubject" not in subjects
+    assert "SecretFormulaSubject" not in subjects
 
     topics = client.get("/api/exam/topics").json()
     assert "Bayesian Inference" in topics
+    assert "PrivateTopic" not in topics
+    assert "SecretFormulaTopic" not in topics
+
+    # 5. Curated Interview Questions exclude exam questions and private user questions
+    interview_list = client.get("/api/interview/questions").json()
+    interview_ids = [q["id"] for q in interview_list]
+    assert lib_interview_q.id in interview_ids
+    assert lib_exam_q.id not in interview_ids
+    assert private_interview_q.id not in interview_ids
+
+    # 6. Rounds count only curated questions
+    rounds = client.get("/api/interview/rounds").json()
+    sys_design_round = next(r for r in rounds if r["category"] == "system_design")
+    assert sys_design_round["totalQuestions"] == 1
 
 
-def test_student_owned_revision_notes(client):
-    # Add revision note
-    note_res = client.post(
-        "/api/exam/revision-notes",
-        json={
-            "title": "CAP Theorem Cheat Sheet",
-            "subject": "Distributed Systems",
-            "topic": "Consistency",
-            "summary": "Tradeoffs between Consistency, Availability, and Partition tolerance.",
-            "keyPoints": ["Network partitions are inevitable in real networks.", "Choose CP or AP."],
-        },
+def test_user_scoped_exam_and_interview_endpoints_restricted(client, db_session):
+    """User-scoped exam/interview persistence endpoints must return 503 and leak no private data."""
+    db_session.add(
+        RevisionNote(
+            user_id="usr_private_1",
+            title="Private Revision Note",
+            subject="Distributed Systems",
+            topic="CAP",
+            summary="Secret revision summary",
+            key_points=["Secret point"],
+        )
     )
-    assert note_res.status_code == 201
-    note_id = note_res.json()["id"]
-
-    # List notes
-    notes = client.get("/api/exam/revision-notes").json()
-    assert any(n["id"] == note_id for n in notes)
-
-
-def test_exam_and_interview_bookmarks_isolation(client):
-    # 1. Create an Exam question
-    eq = client.post(
-        "/api/exam/pyqs",
-        json={
-            "title": "Dijkstra Shortest Path",
-            "prompt": "Find shortest path from source to all vertices with non-negative weights.",
-            "subject": "Computer Science",
-            "topic": "Graphs",
-        },
-    ).json()
-
-    # 2. Create an Interview question
-    iq = client.post(
-        "/api/interview/questions",
-        json={
-            "title": "Explain Consistent Hashing",
-            "prompt": "How does consistent hashing minimize remapping during node failures?",
-            "category": "system_design",
-        },
-    ).json()
-
-    # 3. Bookmark Exam question
-    bm_exam = client.post(
-        "/api/bookmarks",
-        json={
-            "title": eq["title"],
-            "url": f"anvil://exam/question/{eq['id']}",
-            "snippet": eq["prompt"],
-            "contentType": "question",
-            "contentId": eq["id"],
-        },
+    db_session.add(
+        InterviewSession(
+            user_id="usr_private_1",
+            round_id="dsa",
+            round_title="Private Session",
+            status="completed",
+            questions=[],
+            answers=[],
+        )
     )
-    assert bm_exam.status_code == 201
-
-    # 4. Bookmark Interview question
-    bm_interview = client.post(
-        "/api/bookmarks",
-        json={
-            "title": iq["title"],
-            "url": f"anvil://interview/question/{iq['id']}",
-            "snippet": iq["prompt"],
-            "contentType": "question",
-            "contentId": iq["id"],
-        },
+    db_session.add(
+        ResumeAnalysis(
+            user_id="usr_private_1",
+            file_name="private_resume.pdf",
+            overall_fit_score=90,
+            target_role="Staff Engineer",
+        )
     )
-    assert bm_interview.status_code == 201
+    db_session.commit()
 
-    # 5. Check Exam isolated bookmarks
-    exam_bookmarks = client.get("/api/exam/bookmarks").json()
-    exam_bm_content_ids = [b["contentId"] for b in exam_bookmarks]
-    assert eq["id"] in exam_bm_content_ids
-    assert iq["id"] not in exam_bm_content_ids
+    restricted_calls = [
+        ("GET", "/api/exam/pyqs"),
+        ("GET", "/api/exam/pyqs/my"),
+        ("POST", "/api/exam/pyqs"),
+        ("GET", "/api/exam/formulas"),
+        ("GET", "/api/exam/formulas/my"),
+        ("POST", "/api/exam/formulas"),
+        ("GET", "/api/exam/revision-notes"),
+        ("POST", "/api/exam/revision-notes"),
+        ("GET", "/api/exam/bookmarks"),
+        ("POST", "/api/interview/generate-questions"),
+        ("POST", "/api/interview/questions"),
+        ("PUT", "/api/interview/questions/q_1"),
+        ("DELETE", "/api/interview/questions/q_1"),
+        ("POST", "/api/interview/sessions"),
+        ("GET", "/api/interview/sessions"),
+        ("GET", "/api/interview/sessions/sess_1"),
+        ("POST", "/api/interview/sessions/sess_1/answer"),
+        ("POST", "/api/interview/sessions/sess_1/finish"),
+        ("DELETE", "/api/interview/sessions/sess_1"),
+        ("POST", "/api/interview/resume/analyze"),
+        ("GET", "/api/interview/resume/latest"),
+        ("GET", "/api/interview/resume/history"),
+        ("GET", "/api/interview/stats"),
+        ("GET", "/api/interview/bookmarks"),
+    ]
 
-    # 6. Check Interview isolated bookmarks
-    interview_bookmarks = client.get("/api/interview/bookmarks").json()
-    interview_bm_content_ids = [b["contentId"] for b in interview_bookmarks]
-    assert iq["id"] in interview_bm_content_ids
-    assert eq["id"] not in interview_bm_content_ids
-
-
-def test_interview_question_generator_zero_mock_503(client):
-    # Unconfigured AI key should cleanly raise 503, never returning mock questions
-    gen_res = client.post(
-        "/api/interview/generate-questions",
-        json={
-            "content": "A software engineer designing an in-memory key-value cache with LRU eviction.",
-            "category": "technical",
-            "difficulty": "medium",
-            "count": 2,
-        },
-    )
-    assert gen_res.status_code == 503
-    assert "AI service is not configured" in gen_res.json()["detail"]
-
-
-def test_interview_session_flow(client):
-    # 1. Ensure at least one actual interview question exists
-    q_res = client.post(
-        "/api/interview/questions",
-        json={
-            "title": "Sliding Window Maximum",
-            "prompt": "Given an array nums and sliding window size k, return the max sliding window.",
-            "category": "dsa",
-            "difficulty": "medium",
-            "hints": ["Use a monotonic deque"],
-        },
-    )
-    assert q_res.status_code == 201
-    q_id = q_res.json()["id"]
-
-    # 2. Start session on actual available questions
-    start_res = client.post(
-        "/api/interview/sessions",
-        json={"category": "dsa", "difficulty": "medium"},
-    )
-    assert start_res.status_code == 201
-    sess = start_res.json()
-    sess_id = sess["id"]
-    assert sess["status"] == "in_progress"
-    assert len(sess["questions"]) > 0
-
-    first_q_id = sess["questions"][0]["id"]
-
-    # 3. Submit answer (without AI key, records cleanly without fake score)
-    ans_res = client.post(
-        f"/api/interview/sessions/{sess_id}/answer",
-        json={
-            "questionId": first_q_id,
-            "answerText": "I would use a double-ended queue storing indices in decreasing order of element values.",
-        },
-    )
-    assert ans_res.status_code == 200
-    updated_sess = ans_res.json()
-    assert len(updated_sess["answers"]) == 1
-
-    # 4. Finish session
-    fin_res = client.post(f"/api/interview/sessions/{sess_id}/finish")
-    assert fin_res.status_code == 200
-    fin_sess = fin_res.json()
-    assert fin_sess["status"] == "completed"
-    assert "overallFeedback" in fin_sess
-
-    # 5. Improvement Stats
-    stats_res = client.get("/api/interview/stats")
-    assert stats_res.status_code == 200
-    stats = stats_res.json()
-    assert stats["totalSessions"] >= 1
-    assert stats["completedSessions"] >= 1
-    assert stats["totalQuestionsAnswered"] >= 1
-
-
-def test_progress_stats_recording(client):
-    # Record learning activity
-    act_res = client.post(
-        "/api/progress/activity",
-        json={
-            "mode": "reading",
-            "activityType": "read_article",
-            "durationSec": 300,
-            "score": 100,
-            "metadata": {"title": "Distributed Systems Primer"},
-        },
-    )
-    assert act_res.status_code == 201
-
-    # Get stats
-    stats_res = client.get("/api/progress/stats")
-    assert stats_res.status_code == 200
-    stats = stats_res.json()
-    assert stats["totalStudyTimeMinutes"] >= 5
-    assert len(stats["recentActivity"]) >= 1
+    for method, path in restricted_calls:
+        res = client.request(method, path)
+        assert res.status_code == 503, f"Expected 503 for {method} {path}, got {res.status_code}"
+        assert "Secret" not in res.text
+        assert "Private" not in res.text
+        assert "private_resume.pdf" not in res.text

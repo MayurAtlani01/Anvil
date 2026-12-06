@@ -1,18 +1,14 @@
 from datetime import datetime, timezone
 import uuid
-from typing import List, Optional
 from sqlalchemy import (
-    Boolean,
     Column,
     DateTime,
     Float,
-    ForeignKey,
     Integer,
     JSON,
     String,
     Text,
 )
-from sqlalchemy.orm import relationship
 from app.db.database import Base
 
 
@@ -25,30 +21,11 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class User(Base):
-    __tablename__ = "users"
-
-    id = Column(String(36), primary_key=True, default=lambda: generate_id("usr_"))
-    email = Column(String(255), unique=True, index=True, nullable=False)
-    hashed_password = Column(String(255), nullable=False)
-    full_name = Column(String(255), nullable=True, default="")
-    is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime(timezone=True), default=utc_now)
-    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
-
-    bookmarks = relationship("Bookmark", back_populates="user", cascade="all, delete-orphan")
-    notes = relationship("Note", back_populates="user", cascade="all, delete-orphan")
-    annotations = relationship("Annotation", back_populates="user", cascade="all, delete-orphan")
-    flashcards = relationship("Flashcard", back_populates="user", cascade="all, delete-orphan")
-    interview_sessions = relationship("InterviewSession", back_populates="user", cascade="all, delete-orphan")
-    progress_entries = relationship("ProgressEntry", back_populates="user", cascade="all, delete-orphan")
-
-
 class Bookmark(Base):
     __tablename__ = "bookmarks"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("bm_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     title = Column(String(500), nullable=False)
     url = Column(Text, nullable=False)
     snippet = Column(Text, nullable=True)
@@ -57,14 +34,12 @@ class Bookmark(Base):
     tags = Column(JSON, default=list)
     created_at = Column(DateTime(timezone=True), default=utc_now)
 
-    user = relationship("User", back_populates="bookmarks")
-
 
 class Note(Base):
     __tablename__ = "notes"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("note_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     url = Column(Text, nullable=False, index=True)
     page_title = Column(String(500), nullable=True)
     selection_text = Column(Text, nullable=True)
@@ -74,14 +49,12 @@ class Note(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
-    user = relationship("User", back_populates="notes")
-
 
 class Annotation(Base):
     __tablename__ = "annotations"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("ann_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     url = Column(Text, nullable=False, index=True)
     text = Column(Text, nullable=False)
     note_id = Column(String(64), nullable=True)
@@ -89,14 +62,12 @@ class Annotation(Base):
     range_info = Column(JSON, nullable=True)  # {startOffset, endOffset, textSnippet}
     created_at = Column(DateTime(timezone=True), default=utc_now)
 
-    user = relationship("User", back_populates="annotations")
-
 
 class Flashcard(Base):
     __tablename__ = "flashcards"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("fc_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     front = Column(Text, nullable=False)
     back = Column(Text, nullable=False)
     deck_id = Column(String(64), default="default", index=True)
@@ -111,14 +82,12 @@ class Flashcard(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
-    user = relationship("User", back_populates="flashcards")
-
 
 class Question(Base):
     __tablename__ = "questions"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("q_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     title = Column(String(500), nullable=False)
     prompt = Column(Text, nullable=False)
     description = Column(Text, nullable=True)
@@ -144,7 +113,7 @@ class Formula(Base):
     __tablename__ = "formulas"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("f_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     name = Column(String(255), nullable=False)
     subject = Column(String(128), nullable=False, index=True)
     topic = Column(String(128), nullable=False, index=True)
@@ -160,7 +129,7 @@ class RevisionNote(Base):
     __tablename__ = "revision_notes"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("rev_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     title = Column(String(500), nullable=False)
     subject = Column(String(128), nullable=False, index=True)
     topic = Column(String(128), nullable=False, index=True)
@@ -187,7 +156,7 @@ class InterviewSession(Base):
     __tablename__ = "interview_sessions"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("sess_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     round_id = Column(String(64), nullable=False, index=True)
     round_title = Column(String(255), nullable=False)
     status = Column(String(32), default="in_progress")  # 'in_progress' | 'completed'
@@ -199,14 +168,12 @@ class InterviewSession(Base):
     overall_feedback = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now)
 
-    user = relationship("User", back_populates="interview_sessions")
-
 
 class ResumeAnalysis(Base):
     __tablename__ = "resume_analyses"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("res_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     file_name = Column(String(255), nullable=False)
     uploaded_at = Column(DateTime(timezone=True), default=utc_now)
     overall_fit_score = Column(Integer, default=0)
@@ -224,7 +191,7 @@ class ProgressEntry(Base):
     __tablename__ = "progress_entries"
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("act_"))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(String(36), nullable=True, index=True)
     date = Column(DateTime(timezone=True), default=utc_now, index=True)
     mode = Column(String(32), nullable=False, index=True)  # 'reading' | 'exam' | 'interview'
     activity_type = Column(String(64), nullable=False, index=True)
@@ -232,5 +199,3 @@ class ProgressEntry(Base):
     duration_sec = Column(Integer, nullable=True)
     metadata_json = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now)
-
-    user = relationship("User", back_populates="progress_entries")

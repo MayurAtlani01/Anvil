@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.database import get_db
-from app.db.models import Bookmark, InterviewSession, ProgressEntry, Question, ResumeAnalysis, User
-from app.dependencies.auth import get_optional_user
+from app.db.models import Bookmark, InterviewSession, ProgressEntry, Question, ResumeAnalysis
+from app.dependencies import require_authenticated_persistence
 from app.schemas.bookmarks import BookmarkResponse
 from app.schemas.exam import QuestionCreate, QuestionResponse
 from app.schemas.interview import (
@@ -46,11 +46,15 @@ async def extract_text_from_upload(file: UploadFile) -> str:
 # 1. QUESTION GENERATOR (Screen/Doc/Image)
 # ==========================================
 
-@router.post("/generate-questions", response_model=List[QuestionResponse], status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/generate-questions",
+    response_model=List[QuestionResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 async def generate_questions_from_input(
     body: QuestionGenerateRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Generate structured technical interview questions from screen capture image or document text.
     Zero mock data: returns clean HTTP 503 if AI is not configured.
@@ -66,7 +70,6 @@ async def generate_questions_from_input(
     created_questions: List[Question] = []
     for q_data in raw_questions:
         q = Question(
-            user_id=current_user.id if current_user else None,
             title=q_data.get("title", "Technical Interview Question"),
             prompt=q_data.get("prompt", ""),
             description=q_data.get("description"),
@@ -89,14 +92,18 @@ async def generate_questions_from_input(
     return created_questions
 
 
-@router.post("/generate-questions/upload", response_model=List[QuestionResponse], status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/generate-questions/upload",
+    response_model=List[QuestionResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 async def generate_questions_from_file_upload(
     file: UploadFile = File(...),
     category: str = Form("technical"),
     difficulty: str = Form("medium"),
     count: int = Form(3),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Upload an image (screen capture) or document (notes/resume/syllabus) to generate interview questions."""
     content_type = file.content_type or ""
@@ -116,7 +123,7 @@ async def generate_questions_from_file_upload(
         difficulty=difficulty,
         count=count,
     )
-    return await generate_questions_from_input(body=body, db=db, current_user=current_user)
+    return await generate_questions_from_input(body=body, db=db)
 
 
 # ==========================================
@@ -131,8 +138,11 @@ def get_interview_questions(
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """List interview questions isolated strictly to Interview mode."""
-    query = db.query(Question).filter(Question.mode == "interview")
+    """List curated interview questions isolated strictly to Interview mode."""
+    query = db.query(Question).filter(
+        Question.mode == "interview",
+        Question.user_id.is_(None),
+    )
 
     cat = category
     if not cat and roundId:
@@ -155,15 +165,18 @@ def get_interview_questions(
     return query.order_by(Question.created_at.desc()).all()
 
 
-@router.post("/questions", response_model=QuestionResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/questions",
+    response_model=QuestionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def create_interview_question(
     q_in: QuestionCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Add a custom question to Interview Mode."""
     q = Question(
-        user_id=current_user.id if current_user else None,
         title=q_in.title,
         prompt=q_in.prompt,
         description=q_in.description,
@@ -184,12 +197,15 @@ def create_interview_question(
     return q
 
 
-@router.put("/questions/{id}", response_model=QuestionResponse)
+@router.put(
+    "/questions/{id}",
+    response_model=QuestionResponse,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def update_interview_question(
     id: str,
     q_in: QuestionCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Update an interview question."""
     q = db.query(Question).filter(Question.id == id, Question.mode == "interview").first()
@@ -212,11 +228,14 @@ def update_interview_question(
     return q
 
 
-@router.delete("/questions/{id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/questions/{id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def delete_interview_question(
     id: str,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Delete an interview question."""
     q = db.query(Question).filter(Question.id == id, Question.mode == "interview").first()
@@ -229,15 +248,20 @@ def delete_interview_question(
 
 @router.get("/categories", response_model=List[str])
 def get_interview_categories(db: Session = Depends(get_db)):
-    """Retrieve distinct categories present in actual interview questions."""
-    rows = db.query(Question.category).filter(Question.mode == "interview").distinct().all()
+    """Retrieve distinct categories present in curated interview questions."""
+    rows = (
+        db.query(Question.category)
+        .filter(Question.mode == "interview", Question.user_id.is_(None))
+        .distinct()
+        .all()
+    )
     categories = sorted(list({r[0] for r in rows if r[0]}))
     return categories if categories else ["technical", "dsa", "system_design", "hr"]
 
 
 @router.get("/rounds", response_model=List[InterviewRoundResponse])
 def get_rounds_compat(db: Session = Depends(get_db)):
-    """Dynamic track listings derived from actual questions in the database."""
+    """Dynamic track listings derived from curated questions in the database."""
     base_tracks = [
         {"id": "dsa", "title": "Data Structures & Algorithms", "category": "dsa", "desc": "Algorithmic problem-solving and complexity analysis.", "time": 35, "diff": "medium", "icon": "Binary"},
         {"id": "system_design", "title": "System Design & Architecture", "category": "system_design", "desc": "Scalability, caching, and data consistency.", "time": 45, "diff": "hard", "icon": "Network"},
@@ -246,7 +270,15 @@ def get_rounds_compat(db: Session = Depends(get_db)):
     ]
     results = []
     for t in base_tracks:
-        cnt = db.query(Question).filter(Question.mode == "interview", Question.category == t["category"]).count()
+        cnt = (
+            db.query(Question)
+            .filter(
+                Question.mode == "interview",
+                Question.user_id.is_(None),
+                Question.category == t["category"],
+            )
+            .count()
+        )
         results.append(
             InterviewRoundResponse(
                 id=f"round-{t['id']}",
@@ -266,11 +298,15 @@ def get_rounds_compat(db: Session = Depends(get_db)):
 # 3. MOCK INTERVIEW SESSIONS (Zero Mock Data)
 # ==========================================
 
-@router.post("/sessions", response_model=InterviewSessionResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/sessions",
+    response_model=InterviewSessionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 async def start_interview_session(
     body: SessionStartRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Start an interactive practice session based strictly on actual questions in the database.
     Zero mock questions: if questions are not found, returns an actionable 400 error.
@@ -309,7 +345,6 @@ async def start_interview_session(
             questions = []
             for item in raw:
                 gen_q = Question(
-                    user_id=current_user.id if current_user else None,
                     title=item.get("title", "Generated Question"),
                     prompt=item.get("prompt", ""),
                     mode="interview",
@@ -347,7 +382,6 @@ async def start_interview_session(
     title = body.title or f"{category.replace('_', ' ').title()} Session"
 
     session = InterviewSession(
-        user_id=current_user.id if current_user else None,
         round_id=category,
         round_title=title,
         status="in_progress",
@@ -362,19 +396,24 @@ async def start_interview_session(
     return session
 
 
-@router.get("/sessions", response_model=List[InterviewSessionResponse])
+@router.get(
+    "/sessions",
+    response_model=List[InterviewSessionResponse],
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def list_session_history(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """List interview session history."""
     query = db.query(InterviewSession)
-    if current_user:
-        query = query.filter(InterviewSession.user_id == current_user.id)
     return query.order_by(InterviewSession.start_time.desc()).all()
 
 
-@router.get("/sessions/{id}", response_model=InterviewSessionResponse)
+@router.get(
+    "/sessions/{id}",
+    response_model=InterviewSessionResponse,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def get_session(id: str, db: Session = Depends(get_db)):
     session = db.query(InterviewSession).filter(InterviewSession.id == id).first()
     if not session:
@@ -382,7 +421,11 @@ def get_session(id: str, db: Session = Depends(get_db)):
     return session
 
 
-@router.post("/sessions/{id}/answer", response_model=InterviewSessionResponse)
+@router.post(
+    "/sessions/{id}/answer",
+    response_model=InterviewSessionResponse,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 async def submit_session_answer(
     id: str,
     body: AnswerSubmitRequest,
@@ -446,11 +489,14 @@ def to_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt
 
 
-@router.post("/sessions/{id}/finish", response_model=InterviewSessionResponse)
+@router.post(
+    "/sessions/{id}/finish",
+    response_model=InterviewSessionResponse,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def finish_interview_session(
     id: str,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Finish the session and compute cumulative score from actual evaluations."""
     session = db.query(InterviewSession).filter(InterviewSession.id == id).first()
@@ -495,7 +541,7 @@ def finish_interview_session(
 
     # Record progress activity
     progress = ProgressEntry(
-        user_id=current_user.id if current_user else session.user_id,
+        user_id=session.user_id,
         date=datetime.now(timezone.utc),
         mode="interview",
         activity_type="interview_session_completed",
@@ -510,7 +556,11 @@ def finish_interview_session(
     return session
 
 
-@router.delete("/sessions/{id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/sessions/{id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def delete_session(id: str, db: Session = Depends(get_db)):
     """Delete an interview session."""
     session = db.query(InterviewSession).filter(InterviewSession.id == id).first()
@@ -525,11 +575,14 @@ def delete_session(id: str, db: Session = Depends(get_db)):
 # 4. RESUME ANALYZER (File Upload & AI)
 # ==========================================
 
-@router.post("/resume/analyze", response_model=ResumeAnalysisResponse)
+@router.post(
+    "/resume/analyze",
+    response_model=ResumeAnalysisResponse,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 async def analyze_resume_text(
     body: ResumeAnalyzeRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Analyze candidate resume text using external LLM. Returns 503 if AI not configured."""
     if not settings.AI_API_KEY or not settings.AI_API_KEY.strip():
@@ -545,7 +598,6 @@ async def analyze_resume_text(
     )
 
     analysis = ResumeAnalysis(
-        user_id=current_user.id if current_user else None,
         file_name=body.fileName,
         overall_fit_score=parsed.get("overallFitScore", 0),
         target_role=parsed.get("targetRole", body.targetRole or "Software Engineer"),
@@ -562,12 +614,15 @@ async def analyze_resume_text(
     return analysis
 
 
-@router.post("/resume/upload", response_model=ResumeAnalysisResponse)
+@router.post(
+    "/resume/upload",
+    response_model=ResumeAnalysisResponse,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 async def upload_and_analyze_resume(
     file: UploadFile = File(...),
     targetRole: Optional[str] = Form(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Upload resume document (PDF, TXT, DOCX), extract text on server, and perform real AI analysis."""
     extracted_text = await extract_text_from_upload(file)
@@ -576,30 +631,32 @@ async def upload_and_analyze_resume(
         fileContent=extracted_text,
         targetRole=targetRole,
     )
-    return await analyze_resume_text(body=body, db=db, current_user=current_user)
+    return await analyze_resume_text(body=body, db=db)
 
 
-@router.get("/resume/latest", response_model=Optional[ResumeAnalysisResponse])
+@router.get(
+    "/resume/latest",
+    response_model=Optional[ResumeAnalysisResponse],
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def get_latest_resume_analysis(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Retrieve the most recent resume analysis."""
     query = db.query(ResumeAnalysis)
-    if current_user:
-        query = query.filter(ResumeAnalysis.user_id == current_user.id)
     return query.order_by(ResumeAnalysis.uploaded_at.desc()).first()
 
 
-@router.get("/resume/history", response_model=List[ResumeAnalysisResponse])
+@router.get(
+    "/resume/history",
+    response_model=List[ResumeAnalysisResponse],
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def get_resume_history(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Retrieve past resume analyses."""
     query = db.query(ResumeAnalysis)
-    if current_user:
-        query = query.filter(ResumeAnalysis.user_id == current_user.id)
     return query.order_by(ResumeAnalysis.uploaded_at.desc()).all()
 
 
@@ -607,17 +664,18 @@ def get_resume_history(
 # 5. IMPROVEMENT STATS & ISOLATED BOOKMARKS
 # ==========================================
 
-@router.get("/stats", response_model=InterviewStatsResponse)
+@router.get(
+    "/stats",
+    response_model=InterviewStatsResponse,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def get_interview_stats(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Calculate actual improvement statistics strictly from database sessions and questions.
     Zero fake statistics: returns factual counts and averages based on real records.
     """
     s_query = db.query(InterviewSession)
-    if current_user:
-        s_query = s_query.filter(InterviewSession.user_id == current_user.id)
 
     sessions = s_query.order_by(InterviewSession.start_time.desc()).all()
 
@@ -676,15 +734,16 @@ def get_interview_stats(
     )
 
 
-@router.get("/bookmarks", response_model=List[BookmarkResponse])
+@router.get(
+    "/bookmarks",
+    response_model=List[BookmarkResponse],
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def list_interview_bookmarks(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Retrieve only bookmarked items strictly belonging to Interview Mode."""
     query = db.query(Bookmark)
-    if current_user:
-        query = query.filter(Bookmark.user_id == current_user.id)
 
     # Subquery for actual interview question IDs
     interview_q_ids = [r[0] for r in db.query(Question.id).filter(Question.mode == "interview").all()]

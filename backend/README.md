@@ -15,10 +15,9 @@ Robust, high-performance, and beginner-readable backend powering the **Anvil Chr
   - **SuperMemo SM-2 Spaced Repetition**: Flashcards review queue and interval calculation.
   - **Bookmarks**: Mode-differentiated unified bookmarks.
   - **Study Analytics**: Real duration tracking, active streaks, and mastery stats.
-- **Security & Auth**:
-  - Password hashing with `bcrypt` (compatible with Python 3.13 without deprecated `crypt` dependencies).
-  - JWT Bearer authentication (`/api/auth/register`, `/api/auth/login`, `/api/auth/me`).
-  - Optional auth support so extension users can operate in guest mode or synced account mode.
+- **Security & Auth Status**:
+  - The previous JWT/password authentication system has been removed pending a new authentication design.
+  - User-scoped cloud persistence endpoints are temporarily disabled (returning HTTP `503`) so private data is never exposed without authentication, while extension users continue operating locally via `chrome.storage.local`.
 - **AI Abstraction**: Clean provider interface (`gemini` / `openai`). When an external API key is unconfigured, endpoints return a clean HTTP 503 rather than fake/mock data.
 - **Zero Mock Data Policy**: Empty database states return empty arrays (`[]`), adhering strictly to real persistent application state.
 
@@ -58,11 +57,6 @@ DATABASE_URL=postgresql+psycopg://postgres:your_password@localhost:5432/anvil_db
 
 # Or SQLite for quick local development
 # DATABASE_URL=sqlite:///./anvil.db
-
-# JWT Security
-SECRET_KEY=your-secure-secret-key-at-least-32-characters
-ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=1440
 
 # Allowed CORS Origins
 CORS_ORIGINS=http://localhost:5173,http://localhost:3000,chrome-extension://*
@@ -114,10 +108,8 @@ pytest -v
 
 The test suite validates:
 - Health and status endpoints
-- User registration, login, and JWT protected routes
-- Full CRUD for bookmarks, notes, annotations, and flashcards
-- SM-2 spaced repetition interval computation
-- Mode isolation (ensuring exam resources never mix with interview resources)
+- Removal of obsolete auth routes and temporary `503` restriction on user-scoped cloud persistence endpoints
+- Mode isolation and privacy boundaries for curated library endpoints (`exam` vs `interview`)
 - Clean HTTP 503 handling when AI keys are unconfigured (Zero mock data)
 
 ---
@@ -131,4 +123,4 @@ The test suite validates:
    http://localhost:8000
    ```
 4. Click **Save Settings**.
-5. All notes, bookmarks, flashcards, questions, and progress now sync directly to your local FastAPI backend and database!
+5. Stateless AI endpoints and curated library endpoints are available immediately; local extension data continues persisting in `chrome.storage.local` while cloud sync awaits the new authentication system.

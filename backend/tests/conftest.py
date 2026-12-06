@@ -11,7 +11,6 @@ from sqlalchemy.orm import sessionmaker
 
 # Set test environment variables before importing app
 os.environ["DATABASE_URL"] = "sqlite:///./test_anvil.db"
-os.environ["SECRET_KEY"] = "test-secret-key-for-anvil-pytest-suite-12345"
 os.environ["AI_API_KEY"] = ""  # explicitly unconfigured
 
 from app.core.config import settings

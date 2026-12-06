@@ -24,7 +24,6 @@ import {
   ExternalLink,
   BookMarked,
   Bookmark as BookmarkIcon,
-  User,
   Clock,
   CheckCircle2,
   Play,
@@ -46,10 +45,8 @@ import logoImg from '@/assets/logo.png';
 import { useModeStore } from '@/store/useModeStore';
 import { useToastStore } from '@/store/useToastStore';
 import { useThemeStore, PRESET_ACCENT_COLORS, ThemeMode } from '@/store/useThemeStore';
-import { useAuthStore } from '@/store/useAuthStore';
 import { Modal } from './Modal';
 import { Progress } from './Progress';
-import { AuthModal } from './AuthModal';
 import { storage } from '@/services/storage/storage';
 import { APIConfig } from '@/services/api/aiService';
 import { notesService, examService, interviewService, bookmarksService, flashcardsService } from '@/services';
@@ -103,10 +100,6 @@ export const SidePanelShell: React.FC = () => {
   // Window utility states
   const [isPinned, setIsPinned] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
-
-  // Auth & Profile state
-  const { user, isAuthenticated, hydrate: hydrateAuth } = useAuthStore();
-  const [showAuthModal, setShowAuthModal] = useState(false);
 
   // Profile state
   const [userName, setUserName] = useState('Anvil Scholar');
@@ -209,7 +202,6 @@ export const SidePanelShell: React.FC = () => {
   // Load initial settings, theme, profile, active mode data, and reading focus state
   useEffect(() => {
     hydrateTheme();
-    hydrateAuth();
 
     // Establish liveness port connection to background
     let port: chrome.runtime.Port | null = null;
@@ -668,27 +660,8 @@ export const SidePanelShell: React.FC = () => {
             )}
           </div>
 
-          {/* Top Right Window Controls & Profile */}
+          {/* Top Right Window Controls */}
           <div className="flex items-center gap-1.5 z-30">
-            {/* Account / Profile Button */}
-            <button
-              type="button"
-              onClick={() => setShowAuthModal(true)}
-              title={isAuthenticated ? `Account: ${user?.full_name || user?.email}` : 'Sign In / Create Account'}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer border ${
-                isAuthenticated
-                  ? isDark
-                    ? 'border-[#292C30] bg-[#17191C] text-[#F5F5F4] hover:border-[#FF6845]'
-                    : 'border-[#E5E7EB] bg-[#FFFFFF] text-[#111827] hover:border-[#FF6845]'
-                  : 'border-[#FF6845] bg-[#FF684518] text-[#FF6845] hover:bg-[#FF684528]'
-              }`}
-            >
-              <User className="w-3 h-3" />
-              <span className="max-w-[75px] truncate">
-                {isAuthenticated ? (user?.full_name?.split(' ')[0] || user?.email?.split('@')[0] || 'Account') : 'Sign In'}
-              </span>
-            </button>
-
             <button
               type="button"
               onClick={() => {
@@ -2378,7 +2351,7 @@ export const SidePanelShell: React.FC = () => {
                 type="password"
                 value={apiConfig.apiKey || ''}
                 onChange={(e) => setApiConfig({ ...apiConfig, apiKey: e.target.value })}
-                placeholder="Bearer token or API key"
+                placeholder="Optional AI API key"
                 className={`w-full p-2 rounded-md font-mono text-xs focus:outline-none border ${
                   isDark
                     ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'
@@ -2705,20 +2678,6 @@ export const SidePanelShell: React.FC = () => {
           </div>
         </div>
       </Modal>
-
-      {/* Anvil Authentication & Profile Modal */}
-      <AuthModal
-        isOpen={showAuthModal}
-        onClose={() => setShowAuthModal(false)}
-        accentColor={accentColor}
-        onSuccess={() => {
-          loadModeData(mode);
-          addToast({
-            type: 'success',
-            message: 'Signed in! Flashcards and notes will sync to your account.',
-          });
-        }}
-      />
     </div>
   );
 };

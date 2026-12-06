@@ -1,10 +1,10 @@
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import Bookmark, Formula, Question, RevisionNote, User
-from app.dependencies.auth import get_optional_user
+from app.db.models import Bookmark, Formula, Question, RevisionNote
+from app.dependencies import require_authenticated_persistence
 from app.schemas.bookmarks import BookmarkResponse
 from app.schemas.exam import (
     QuestionCreate,
@@ -31,25 +31,17 @@ def list_pyqs(
     search: Optional[str] = Query(None),
     scope: Optional[str] = Query("all", description="Filter by scope: 'all', 'library' (Anvil Library), or 'my' (My PYQs)"),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Retrieve Exam Mode Previous Year Questions (PYQs) with isolation to exam mode only.
-    Supports separating Anvil Library (curated) and My PYQs (student-created).
+    Only curated Anvil Library PYQs are accessible without user authentication.
     """
-    query = db.query(Question).filter(Question.mode == "exam")
+    if scope != "library":
+        require_authenticated_persistence()
 
-    # Scope separation: Anvil Library vs My PYQs
-    if scope == "library":
-        query = query.filter(Question.user_id.is_(None))
-    elif scope in ("my", "mine"):
-        if current_user:
-            query = query.filter(Question.user_id == current_user.id)
-        else:
-            query = query.filter(Question.user_id.isnot(None))
-    elif current_user:
-        query = query.filter(
-            (Question.user_id.is_(None)) | (Question.user_id == current_user.id)
-        )
+    query = db.query(Question).filter(
+        Question.mode == "exam",
+        Question.user_id.is_(None),
+    )
 
     if subject and subject.lower() != "all":
         query = query.filter(Question.subject.ilike(subject.strip()))
@@ -89,11 +81,14 @@ def list_library_pyqs(
         search=search,
         scope="library",
         db=db,
-        current_user=None,
     )
 
 
-@router.get("/pyqs/my", response_model=List[QuestionResponse])
+@router.get(
+    "/pyqs/my",
+    response_model=List[QuestionResponse],
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def list_my_pyqs(
     subject: Optional[str] = Query(None),
     topic: Optional[str] = Query(None),
@@ -101,7 +96,6 @@ def list_my_pyqs(
     difficulty: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Retrieve student-created PYQs (My PYQs) only."""
     return list_pyqs(
@@ -112,27 +106,37 @@ def list_my_pyqs(
         search=search,
         scope="my",
         db=db,
-        current_user=current_user,
     )
 
 
 @router.get("/pyqs/{id}", response_model=QuestionResponse)
 def get_pyq(id: str, db: Session = Depends(get_db)):
-    q = db.query(Question).filter(Question.id == id, Question.mode == "exam").first()
+    q = (
+        db.query(Question)
+        .filter(
+            Question.id == id,
+            Question.mode == "exam",
+            Question.user_id.is_(None),
+        )
+        .first()
+    )
     if not q:
         raise HTTPException(status_code=404, detail="Question not found")
     return q
 
 
-@router.post("/pyqs", response_model=QuestionResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/pyqs",
+    response_model=QuestionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def create_pyq(
     pyq_in: QuestionCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
-    """Add a new Exam Mode question / PYQ (assigned to student if logged in)."""
+    """Add a new Exam Mode question / PYQ."""
     pyq = Question(
-        user_id=current_user.id if current_user else None,
         title=pyq_in.title,
         prompt=pyq_in.prompt,
         description=pyq_in.description,
@@ -169,25 +173,14 @@ def list_formulas(
     search: Optional[str] = Query(None),
     scope: Optional[str] = Query("all", description="Filter by scope: 'all', 'library' (Anvil Formulas), or 'my' (My Formulas)"),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Retrieve Exam Mode Formula Repository.
-    Supports separating curated Anvil Formulas from student My Formulas.
+    Only curated Anvil Formulas are accessible without user authentication.
     """
-    query = db.query(Formula)
+    if scope != "library":
+        require_authenticated_persistence()
 
-    # Scope separation: Anvil Formulas vs My Formulas
-    if scope == "library":
-        query = query.filter(Formula.user_id.is_(None))
-    elif scope in ("my", "mine"):
-        if current_user:
-            query = query.filter(Formula.user_id == current_user.id)
-        else:
-            query = query.filter(Formula.user_id.isnot(None))
-    elif current_user:
-        query = query.filter(
-            (Formula.user_id.is_(None)) | (Formula.user_id == current_user.id)
-        )
+    query = db.query(Formula).filter(Formula.user_id.is_(None))
 
     if subject and subject.lower() != "all":
         query = query.filter(Formula.subject.ilike(subject.strip()))
@@ -219,17 +212,19 @@ def list_library_formulas(
         search=search,
         scope="library",
         db=db,
-        current_user=None,
     )
 
 
-@router.get("/formulas/my", response_model=List[FormulaResponse])
+@router.get(
+    "/formulas/my",
+    response_model=List[FormulaResponse],
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def list_my_formulas(
     subject: Optional[str] = Query(None),
     topic: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Retrieve student-created formulas (My Formulas) only."""
     return list_formulas(
@@ -238,19 +233,21 @@ def list_my_formulas(
         search=search,
         scope="my",
         db=db,
-        current_user=current_user,
     )
 
 
-@router.post("/formulas", response_model=FormulaResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/formulas",
+    response_model=FormulaResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def create_formula(
     f_in: FormulaCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
-    """Add a formula to the Exam Mode repository (assigned to student if logged in)."""
+    """Add a formula to the Exam Mode repository."""
     formula = Formula(
-        user_id=current_user.id if current_user else None,
         name=f_in.name,
         subject=f_in.subject,
         topic=f_in.topic,
@@ -270,19 +267,18 @@ def create_formula(
 # 3. REVISION NOTES (Student-Owned)
 # ==========================================
 
-@router.get("/revision-notes", response_model=List[RevisionNoteResponse])
+@router.get(
+    "/revision-notes",
+    response_model=List[RevisionNoteResponse],
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def list_revision_notes(
     subject: Optional[str] = Query(None),
     topic: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Retrieve high-yield revision notes. Strictly student-owned."""
     query = db.query(RevisionNote)
-    if current_user:
-        query = query.filter(RevisionNote.user_id == current_user.id)
-    else:
-        query = query.filter(RevisionNote.user_id.is_(None))
 
     if subject and subject.lower() != "all":
         query = query.filter(RevisionNote.subject.ilike(subject.strip()))
@@ -292,15 +288,18 @@ def list_revision_notes(
     return query.order_by(RevisionNote.created_at.desc()).all()
 
 
-@router.post("/revision-notes", response_model=RevisionNoteResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/revision-notes",
+    response_model=RevisionNoteResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def create_revision_note(
     note_in: RevisionNoteCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Add a revision note for exam preparation (strictly student-owned)."""
     rev = RevisionNote(
-        user_id=current_user.id if current_user else None,
         title=note_in.title,
         subject=note_in.subject,
         topic=note_in.topic,
@@ -321,13 +320,22 @@ def create_revision_note(
 
 @router.get("/subjects", response_model=List[str])
 def list_subjects(db: Session = Depends(get_db)):
-    """Get all distinct subjects across exam questions, formulas, and revision notes."""
-    pyq_subjects = db.query(Question.subject).filter(Question.mode == "exam", Question.subject.isnot(None)).distinct().all()
-    formula_subjects = db.query(Formula.subject).filter(Formula.subject.isnot(None)).distinct().all()
-    rev_subjects = db.query(RevisionNote.subject).filter(RevisionNote.subject.isnot(None)).distinct().all()
+    """Get all distinct subjects across curated library exam questions and formulas."""
+    pyq_subjects = (
+        db.query(Question.subject)
+        .filter(Question.mode == "exam", Question.user_id.is_(None), Question.subject.isnot(None))
+        .distinct()
+        .all()
+    )
+    formula_subjects = (
+        db.query(Formula.subject)
+        .filter(Formula.user_id.is_(None), Formula.subject.isnot(None))
+        .distinct()
+        .all()
+    )
 
     all_subs = set()
-    for rows in (pyq_subjects, formula_subjects, rev_subjects):
+    for rows in (pyq_subjects, formula_subjects):
         for (sub,) in rows:
             if sub and sub.strip():
                 all_subs.add(sub.strip())
@@ -340,9 +348,16 @@ def list_topics(
     subject: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Get all distinct topics, optionally scoped to a specific subject."""
-    q_query = db.query(Question.topic).filter(Question.mode == "exam", Question.topic.isnot(None))
-    f_query = db.query(Formula.topic).filter(Formula.topic.isnot(None))
+    """Get all distinct topics from curated library items, optionally scoped to a specific subject."""
+    q_query = db.query(Question.topic).filter(
+        Question.mode == "exam",
+        Question.user_id.is_(None),
+        Question.topic.isnot(None),
+    )
+    f_query = db.query(Formula.topic).filter(
+        Formula.user_id.is_(None),
+        Formula.topic.isnot(None),
+    )
 
     if subject and subject.lower() != "all":
         q_query = q_query.filter(Question.subject.ilike(subject.strip()))
@@ -363,15 +378,16 @@ def list_topics(
 # 5. EXAM BOOKMARKS ISOLATION
 # ==========================================
 
-@router.get("/bookmarks", response_model=List[BookmarkResponse])
+@router.get(
+    "/bookmarks",
+    response_model=List[BookmarkResponse],
+    dependencies=[Depends(require_authenticated_persistence)],
+)
 def list_exam_bookmarks(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Retrieve only bookmarked items belonging strictly to Exam Mode."""
     query = db.query(Bookmark)
-    if current_user:
-        query = query.filter(Bookmark.user_id == current_user.id)
 
     # Subqueries for actual exam items
     exam_q_ids = [r[0] for r in db.query(Question.id).filter(Question.mode == "exam").all()]
