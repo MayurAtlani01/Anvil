@@ -4,6 +4,7 @@ import { ReadingContextualPopup, PopupSubView } from './ReadingContextualPopup';
 import { ReadingCollapsedRail, CollapsedFeatureId } from './ReadingCollapsedRail';
 import { InterviewCollapsedRail, InterviewFeatureId } from './InterviewCollapsedRail';
 import { ExamCollapsedRail, ExamFeatureId } from './ExamCollapsedRail';
+import { ExamSelectionManager } from './ExamSelectionManager';
 import { FloatingAudioPlayer } from './FloatingAudioPlayer';
 import { FloatingFlashcardCreator } from './FloatingFlashcardCreator';
 import { FloatingInterviewCard } from './FloatingInterviewCard';
@@ -781,6 +782,8 @@ function ContentApp() {
             nextModeName={MODE_DISPLAY_NAMES[NEXT_MODE_MAP['exam']]}
             accentColor={accentColor}
           />
+
+          <ExamSelectionManager accentColor={accentColor} />
 
           {activeExamFeature && (
             <FloatingExamCard

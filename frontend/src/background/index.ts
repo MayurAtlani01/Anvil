@@ -1,4 +1,8 @@
 import { AnvilMessage } from '@/messaging/types';
+import {
+  EXAM_POMODORO_ALARM_NAME,
+  reconcilePomodoroState,
+} from '@/modes/exam/timer/pomodoroEngine';
 
 // Set panel behavior: Clicking extension action opens Popup (Popup provides quick actions & one-click Side Panel launch)
 if (typeof chrome !== 'undefined' && chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
@@ -25,6 +29,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onConnect) {
 
 // Register Context Menu Items on extension installation
 chrome.runtime.onInstalled.addListener(() => {
+  reconcilePomodoroState().catch(() => {});
   if (chrome.contextMenus) {
     chrome.contextMenus.removeAll(() => {
       chrome.contextMenus.create({
@@ -323,6 +328,48 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
 
   if (message.type === 'TOOLBAR_ACTION') {
     const tabId = sender.tab?.id;
+    const windowId = sender.tab?.windowId;
+
+    // Isolated Exam Mode toolbar handoff: open side panel immediately to preserve Chrome user gesture,
+    // while writing durable pending capture to storage in parallel.
+    if (
+      message.action === 'exam_add_formula' ||
+      message.action === 'exam_save_question' ||
+      message.action === 'exam_quiz' ||
+      message.action === 'exam_revision_note' ||
+      message.action === 'exam_add_syllabus' ||
+      message.action === 'exam_study_pomodoro'
+    ) {
+      const pendingCapture = {
+        id: message.captureId || `cap_${Date.now()}`,
+        action: message.action,
+        text: (message.selection?.text || '').slice(0, 15000),
+        url: message.selection?.url || sender.tab?.url || '',
+        title: message.selection?.title || sender.tab?.title || '',
+        createdAt: new Date().toISOString(),
+      };
+
+      const storagePromise = chrome.storage.local
+        .set({
+          anvil_mode: 'exam',
+          anvil_exam_pending_capture: pendingCapture,
+        })
+        .catch(() => {});
+
+      openSidePanelHelper(tabId, windowId, () => {
+        storagePromise.finally(() => {
+          chrome.runtime
+            .sendMessage({
+              ...message,
+              captureId: pendingCapture.id,
+            })
+            .catch(() => {});
+          sendResponse({ success: true, captureId: pendingCapture.id });
+        });
+      });
+      return true;
+    }
+
     if (tabId && chrome.sidePanel && chrome.sidePanel.open) {
       chrome.sidePanel.open({ tabId }).then(() => {
         setTimeout(() => {
@@ -428,3 +475,25 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
 
   return false;
 });
+
+// ==========================================
+// EXAM MODE: MV3 POMODORO ALARM LIFECYCLE
+// ==========================================
+if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    reconcilePomodoroState().catch(() => {});
+  });
+}
+
+if (typeof chrome !== 'undefined' && chrome.alarms?.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === EXAM_POMODORO_ALARM_NAME) {
+      reconcilePomodoroState().catch((err) => {
+        console.debug('[Anvil Exam Pomodoro] Alarm reconcile error:', err);
+      });
+    }
+  });
+}
+
+// Reconcile immediately on service worker wake-up
+reconcilePomodoroState().catch(() => {});

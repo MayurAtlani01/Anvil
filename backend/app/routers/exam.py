@@ -13,7 +13,12 @@ from app.schemas.exam import (
     FormulaResponse,
     RevisionNoteCreate,
     RevisionNoteResponse,
+    ExamRevisionNoteGenerateRequest,
+    ExamRevisionNoteGenerateResponse,
+    ExamQuizGenerateRequest,
+    ExamQuizGenerateResponse,
 )
+from app.services.ai_service import ai_service
 
 router = APIRouter(prefix="/api/exam", tags=["Exam Mode"])
 
@@ -400,3 +405,35 @@ def list_exam_bookmarks(
         | (Bookmark.content_id.in_(valid_ids))
     )
     return query.order_by(Bookmark.created_at.desc()).all()
+
+
+# ==========================================
+# 6. STATELESS EXAM AI GENERATION
+# ==========================================
+
+@router.post("/revision-notes/generate", response_model=ExamRevisionNoteGenerateResponse)
+async def generate_exam_revision_note(body: ExamRevisionNoteGenerateRequest):
+    """Statelessly generate structured Exam Mode revision notes from selected text.
+    Returns HTTP 503 if AI provider is not configured. Never persists user data.
+    """
+    return await ai_service.generate_exam_revision_note(
+        text=body.text,
+        title=body.title,
+        subject=body.subject,
+        chapter=body.chapter,
+    )
+
+
+@router.post("/quiz/generate", response_model=ExamQuizGenerateResponse)
+async def generate_exam_quiz(body: ExamQuizGenerateRequest):
+    """Statelessly generate Exam Mode MCQ quiz questions from selected text.
+    Returns HTTP 503 if AI provider is not configured. Never persists user data.
+    """
+    return await ai_service.generate_exam_quiz(
+        text=body.text,
+        count=body.count,
+        difficulty=body.difficulty,
+        question_type=body.questionType,
+        subject=body.subject,
+        chapter=body.chapter,
+    )

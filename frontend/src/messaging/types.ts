@@ -16,12 +16,25 @@ export interface SelectionPayload {
   title: string;
 }
 
-export type AnvilAction = 'explain' | 'translate' | 'highlight' | 'note' | 'flashcard' | 'read';
+export type AnvilAction =
+  | 'explain'
+  | 'translate'
+  | 'highlight'
+  | 'note'
+  | 'flashcard'
+  | 'read'
+  | 'exam_add_formula'
+  | 'exam_save_question'
+  | 'exam_quiz'
+  | 'exam_revision_note'
+  | 'exam_add_syllabus'
+  | 'exam_study_pomodoro';
 
 export type AnvilMessage =
   | {
       type: 'TOOLBAR_ACTION';
       action: AnvilAction;
+      captureId?: string;
       selection: SelectionPayload;
     }
   | {

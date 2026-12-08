@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Optional, Literal
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 DifficultyLevel = Literal["easy", "medium", "hard"]
 ExamCategory = Literal["dsa", "technical", "hr", "system_design", "math", "physics", "cs", "general"]
@@ -121,4 +121,87 @@ class RevisionNoteResponse(BaseModel):
     keyPoints: List[str] = Field(default_factory=list, alias="key_points", serialization_alias="keyPoints")
     codeOrSnippet: Optional[str] = Field(None, alias="code_or_snippet", serialization_alias="codeOrSnippet")
     importantFormulas: Optional[List[str]] = Field(None, alias="important_formulas", serialization_alias="importantFormulas")
+
+
+# ==========================================
+# STATELESS EXAM AI GENERATION SCHEMAS
+# ==========================================
+
+class ExamRevisionHeading(BaseModel):
+    heading: str
+    subheadings: List[str] = Field(default_factory=list)
+    points: List[str] = Field(default_factory=list)
+
+
+class ExamRevisionDefinition(BaseModel):
+    term: str
+    definition: str
+
+
+class ExamRevisionNoteGenerateRequest(BaseModel):
+    text: str = Field(..., min_length=20, max_length=15000)
+    title: Optional[str] = Field(None, max_length=250)
+    subject: Optional[str] = Field(None, max_length=128)
+    chapter: Optional[str] = Field(None, max_length=128)
+
+    @field_validator("text")
+    @classmethod
+    def validate_non_empty_text(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 20:
+            raise ValueError("Selected text must contain at least 20 non-whitespace characters.")
+        return cleaned
+
+
+class ExamRevisionNoteGenerateResponse(BaseModel):
+    title: str
+    summary: str
+    headings: List[ExamRevisionHeading] = Field(default_factory=list)
+    keyPoints: List[str] = Field(default_factory=list)
+    definitions: List[ExamRevisionDefinition] = Field(default_factory=list)
+    importantConcepts: List[str] = Field(default_factory=list)
+    examples: List[str] = Field(default_factory=list)
+    formulas: List[str] = Field(default_factory=list)
+
+
+class ExamQuizGenerateRequest(BaseModel):
+    text: str = Field(..., min_length=30, max_length=15000)
+    count: int = Field(5, ge=1, le=15)
+    difficulty: DifficultyLevel = "medium"
+    questionType: Literal["mcq", "true_false", "mixed"] = "mcq"
+    subject: Optional[str] = Field(None, max_length=128)
+    chapter: Optional[str] = Field(None, max_length=128)
+
+    @field_validator("text")
+    @classmethod
+    def validate_quiz_text(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 30:
+            raise ValueError("Selected text must contain at least 30 non-whitespace characters.")
+        return cleaned
+
+
+class ExamQuizQuestionGenerated(BaseModel):
+    questionText: str = Field(..., min_length=5)
+    options: List[str] = Field(..., min_length=2, max_length=6)
+    correctOptionIndex: int = Field(..., ge=0)
+    explanation: str = ""
+    sourceReference: Optional[str] = None
+    isAiGenerated: bool = True
+    isVerified: bool = False
+
+    @field_validator("correctOptionIndex")
+    @classmethod
+    def validate_correct_index(cls, v: int, info) -> int:
+        options = info.data.get("options") or []
+        if options and v >= len(options):
+            raise ValueError("correctOptionIndex out of range for options.")
+        return v
+
+
+class ExamQuizGenerateResponse(BaseModel):
+    title: str
+    questions: List[ExamQuizQuestionGenerated] = Field(..., min_length=1)
+    isAiGenerated: bool = True
+    isVerified: bool = False
 

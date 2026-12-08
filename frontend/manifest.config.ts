@@ -28,7 +28,7 @@ const manifest = defineManifest({
       run_at: 'document_start',
     },
   ],
-  permissions: ['storage', 'activeTab', 'scripting', 'sidePanel', 'contextMenus', 'tabs'],
+  permissions: ['storage', 'activeTab', 'scripting', 'sidePanel', 'contextMenus', 'tabs', 'alarms'],
   host_permissions: ['http://*/*', 'https://*/*'],
   icons: {
     '16': 'icons/16.png',

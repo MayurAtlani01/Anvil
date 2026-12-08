@@ -49,8 +49,9 @@ import { Modal } from './Modal';
 import { Progress } from './Progress';
 import { storage } from '@/services/storage/storage';
 import { APIConfig } from '@/services/api/aiService';
-import { notesService, examService, interviewService, bookmarksService, flashcardsService } from '@/services';
-import { Note, Question, Formula, RevisionNote, Bookmark, Flashcard, InterviewSession, ResumeAnalysis, Mode, DifficultyLevel } from '@/types';
+import { notesService, interviewService, bookmarksService, flashcardsService } from '@/services';
+import { Note, Question, Bookmark, Flashcard, InterviewSession, ResumeAnalysis, Mode, DifficultyLevel } from '@/types';
+import { ExamView } from '@/modes/exam/ExamView';
 
 function getContrastTextColor(hex: string): string {
   try {
@@ -113,12 +114,6 @@ export const SidePanelShell: React.FC = () => {
   const [showAddNotesModal, setShowAddNotesModal] = useState(false);
 
   // Mode-Specific Repositories Data
-  const [examData, setExamData] = useState<{
-    pyqs: Question[];
-    formulas: Formula[];
-    revisionNotes: RevisionNote[];
-  }>({ pyqs: [], formulas: [], revisionNotes: [] });
-
   const [readingData, setReadingData] = useState<{
     notes: Note[];
     bookmarks: Bookmark[];
@@ -145,12 +140,6 @@ export const SidePanelShell: React.FC = () => {
   const [isEvaluatingMock, setIsEvaluatingMock] = useState(false);
   const [selectedMockTrackId, setSelectedMockTrackId] = useState('round-dsa');
 
-  // Interactive Exam Mode State
-  const [examSubTab, setExamSubTab] = useState<'all' | 'pyqs' | 'formulas' | 'revision'>('all');
-  const [selectedExamSubject, setSelectedExamSubject] = useState<string>('all');
-  const [expandedPyqId, setExpandedPyqId] = useState<string | null>(null);
-  const [copiedFormulaId, setCopiedFormulaId] = useState<string | null>(null);
-
   // Interactive Reading Mode State
   const [readingSubTab, setReadingSubTab] = useState<'all' | 'notes' | 'bookmarks' | 'flashcards'>('all');
   const [flippedCardId, setFlippedCardId] = useState<string | null>(null);
@@ -172,14 +161,7 @@ export const SidePanelShell: React.FC = () => {
   // Mode-Specific Data Loader
   const loadModeData = async (targetMode: Mode = mode) => {
     try {
-      if (targetMode === 'exam') {
-        const [pyqs, formulas, revisionNotes] = await Promise.all([
-          examService.getPYQs(),
-          examService.getFormulas(),
-          examService.getRevisionNotes(),
-        ]);
-        setExamData({ pyqs, formulas, revisionNotes });
-      } else if (targetMode === 'reading') {
+      if (targetMode === 'reading') {
         const [notes, bookmarks, flashcards] = await Promise.all([
           notesService.list(),
           bookmarksService.list(),
@@ -262,9 +244,11 @@ export const SidePanelShell: React.FC = () => {
     };
   }, []);
 
-  // Reactivity: Reload data immediately on mode change
+  // Reactivity: Reload Reading/Interview data immediately on mode change
   useEffect(() => {
-    loadModeData(mode);
+    if (mode !== 'exam') {
+      loadModeData(mode);
+    }
   }, [mode]);
 
   // Real-time Chrome storage sync across components/background/content scripts
@@ -282,7 +266,6 @@ export const SidePanelShell: React.FC = () => {
       }
       if (
         changedKeys.some((k) =>
-          k.startsWith('anvil_exam_') ||
           k.startsWith('anvil_notes_') ||
           k.startsWith('anvil_bookmarks_') ||
           k.startsWith('anvil_flashcards_') ||
@@ -303,19 +286,7 @@ export const SidePanelShell: React.FC = () => {
     }
   }, [mode, theme, accentColor, setMode, setTheme, setAccentColor]);
 
-  // Compute total stored items for active mode
-  const totalModeItemsCount = useMemo(() => {
-    if (mode === 'exam') {
-      return examData.pyqs.length + examData.formulas.length + examData.revisionNotes.length;
-    }
-    if (mode === 'reading') {
-      return readingData.flashcards.length;
-    }
-    if (mode === 'interview') {
-      return interviewData.sessions.length + interviewData.questions.length + (interviewData.resume ? 1 : 0);
-    }
-    return 0;
-  }, [mode, examData, readingData, interviewData]);
+  // Flashcard Deletion Handler
 
   // Keyboard shortcut: Ctrl + K focuses search field
   useEffect(() => {
@@ -431,16 +402,7 @@ export const SidePanelShell: React.FC = () => {
     }
   };
 
-  // Formula utilities
-  const handleCopyFormula = (formula: Formula) => {
-    navigator.clipboard.writeText(formula.formula);
-    setCopiedFormulaId(formula.id);
-    setTimeout(() => setCopiedFormulaId(null), 2000);
-    addToast({
-      type: 'success',
-      message: `Copied ${formula.name} formula to clipboard!`,
-    });
-  };
+  // Formula utilities removed from SidePanelShell (owned by ExamView)
 
 
 
@@ -504,15 +466,6 @@ export const SidePanelShell: React.FC = () => {
           pageTitle: newNoteTitle.trim(),
           content: newNoteSummary.trim() || newNoteTitle.trim(),
           tags: [newNoteSubject, newNoteTopic].filter(Boolean),
-        });
-      } else if (mode === 'exam') {
-        await examService.addRevisionNote({
-          id: `rev-${Date.now()}`,
-          title: newNoteTitle.trim(),
-          subject: newNoteSubject.trim() || 'General',
-          topic: newNoteTopic.trim() || 'Core',
-          summary: newNoteSummary.trim(),
-          keyPoints: newNotePoints.split('\n').filter((p) => p.trim().length > 0),
         });
       } else if (mode === 'interview') {
         await interviewService.addQuestion({
@@ -1651,292 +1604,14 @@ export const SidePanelShell: React.FC = () => {
         )}
 
         {/* ========================================================== */}
-        {/* EXAM MODE WORKSPACE                                        */}
+        {/* EXAM MODE WORKSPACE (ISOLATED IN ExamView)                 */}
         {/* ========================================================== */}
         {mode === 'exam' && (
-          <div
-            className={`rounded-2xl border p-3.5 flex flex-col flex-1 overflow-y-auto ${
-              isDark ? 'bg-[#17191C] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
-            }`}
-          >
-            {/* Sub-Navigation Tabs */}
-            <div className={`flex items-center justify-between pb-2 mb-3 border-b ${isDark ? 'border-[#292C30]' : 'border-[#E5E7EB]'}`}>
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                {[
-                  { id: 'all', label: `All (${totalModeItemsCount})` },
-                  { id: 'pyqs', label: `PYQs (${examData.pyqs.length})` },
-                  { id: 'formulas', label: `Formulas (${examData.formulas.length})` },
-                  { id: 'revision', label: `Revision (${examData.revisionNotes.length})` },
-                ].map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setExamSubTab(t.id as any)}
-                    style={
-                      examSubTab === t.id
-                        ? {
-                            backgroundColor: `${accentColor}18`,
-                            color: accentColor,
-                            borderColor: `${accentColor}40`,
-                          }
-                        : undefined
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                      examSubTab === t.id
-                        ? 'border shadow-xs'
-                        : isDark
-                        ? 'text-[#A7A9AD] hover:text-[#F5F5F4] hover:bg-[#111315]'
-                        : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowAddNotesModal(true)}
-                style={{ color: accentColor }}
-                className="text-[10px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer ml-2 hover:opacity-80"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Add</span>
-              </button>
-            </div>
-
-            <div className="space-y-2.5 overflow-y-auto flex-1">
-              {examSubTab === 'all' && totalModeItemsCount === 0 && (
-                <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
-                  <div
-                    className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center border"
-                    style={{
-                      backgroundColor: `${accentColor}18`,
-                      borderColor: `${accentColor}35`,
-                      color: accentColor,
-                    }}
-                  >
-                    <GraduationCap className="w-5 h-5" />
-                  </div>
-                  <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Exam Resources Stored Yet</div>
-                  <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                    Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to store formulas, previous year questions, or revision notes.
-                  </p>
-                </div>
-              )}
-
-              {/* FORMULAS */}
-              {(examSubTab === 'all' || examSubTab === 'formulas') && (
-                <div className="space-y-2">
-                  {examSubTab === 'formulas' && examData.formulas.length === 0 ? (
-                    <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
-                      <div
-                        className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center border"
-                        style={{
-                          backgroundColor: `${accentColor}18`,
-                          borderColor: `${accentColor}35`,
-                          color: accentColor,
-                        }}
-                      >
-                        <Calculator className="w-5 h-5" />
-                      </div>
-                      <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Formulas Saved Yet</div>
-                      <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                        Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to build your high-yield formula bank.
-                      </p>
-                    </div>
-                  ) : (
-                    examData.formulas
-                      .filter(
-                        (f) =>
-                          !searchQuery ||
-                          f.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          f.formula.toLowerCase().includes(searchQuery.toLowerCase())
-                      )
-                      .map((f) => (
-                        <div
-                          key={f.id}
-                          className={`p-3 rounded-xl border transition-colors space-y-2 ${
-                            isDark ? 'bg-[#111315] border-[#292C30] hover:border-[#383C42]' : 'bg-[#F9FAFB] border-[#E5E7EB] hover:border-[#D1D5DB]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>{f.name}</span>
-                            <span
-                              className="text-[9px] px-1.5 py-0.5 rounded font-semibold border"
-                              style={{
-                                backgroundColor: `${accentColor}18`,
-                                borderColor: `${accentColor}35`,
-                                color: accentColor,
-                              }}
-                            >
-                              {f.subject} • {f.topic}
-                            </span>
-                          </div>
-
-                          {/* Formula Math Box */}
-                          <div
-                            className={`p-2.5 rounded-lg font-mono text-xs border flex items-center justify-between ${
-                              isDark ? 'bg-[#0D0F10] border-[#202327]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
-                            }`}
-                            style={{ color: accentColor }}
-                          >
-                            <span className="truncate pr-2">{f.formula}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyFormula(f)}
-                              title="Copy formula"
-                              className="p-1 cursor-pointer hover:opacity-80"
-                              style={{ color: accentColor }}
-                            >
-                              {copiedFormulaId === f.id ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
-                            </button>
-                          </div>
-
-                          <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                            {f.explanation}
-                          </p>
-
-                          <div className="pt-1">
-                            <span className={`text-[10px] ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                              Ex: {f.example}
-                            </span>
-                          </div>
-                        </div>
-                      ))
-                  )}
-                </div>
-              )}
-
-              {/* PYQS */}
-              {(examSubTab === 'all' || examSubTab === 'pyqs') && (
-                <div className="space-y-2">
-                  {examSubTab === 'pyqs' && examData.pyqs.length === 0 ? (
-                    <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
-                      <div
-                        className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center border"
-                        style={{
-                          backgroundColor: `${accentColor}18`,
-                          borderColor: `${accentColor}35`,
-                          color: accentColor,
-                        }}
-                      >
-                        <FileText className="w-5 h-5" />
-                      </div>
-                      <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Previous Year Questions Yet</div>
-                      <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                        Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to save previous year questions and model solutions.
-                      </p>
-                    </div>
-                  ) : (
-                    examData.pyqs
-                      .filter(
-                        (q) =>
-                          !searchQuery ||
-                          q.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          q.prompt.toLowerCase().includes(searchQuery.toLowerCase())
-                      )
-                      .map((q) => {
-                        const isExpanded = expandedPyqId === q.id;
-                        return (
-                          <div
-                            key={q.id}
-                            className={`p-3 rounded-xl border transition-colors space-y-2 cursor-pointer ${
-                              isDark ? 'bg-[#111315] border-[#292C30] hover:border-[#383C42]' : 'bg-[#F9FAFB] border-[#E5E7EB] hover:border-[#D1D5DB]'
-                            }`}
-                            onClick={() => setExpandedPyqId(isExpanded ? null : q.id)}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>{q.title}</span>
-                              <span
-                                className="text-[9px] px-1.5 py-0.5 rounded font-semibold border"
-                                style={{
-                                  backgroundColor: `${accentColor}18`,
-                                  borderColor: `${accentColor}35`,
-                                  color: accentColor,
-                                }}
-                              >
-                                {q.year || 'Exam'} • {q.difficulty?.toUpperCase()}
-                              </span>
-                            </div>
-                            <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'} ${isExpanded ? '' : 'line-clamp-2'}`}>
-                              {q.prompt}
-                            </p>
-                            {isExpanded && q.sampleAnswer && (
-                              <div
-                                className={`mt-2 p-2 rounded-lg border text-[10px] leading-relaxed ${
-                                  isDark ? 'bg-[#0D0F10] border-[#202327] text-[#D1D5DB]' : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#374151]'
-                                }`}
-                              >
-                                <span className="font-bold text-[#34D399]">Model Solution: </span>
-                                {q.sampleAnswer}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })
-                  )}
-                </div>
-              )}
-
-              {/* REVISION NOTES */}
-              {(examSubTab === 'all' || examSubTab === 'revision') && (
-                <div className="space-y-2">
-                  {examSubTab === 'revision' && examData.revisionNotes.length === 0 ? (
-                    <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
-                      <div
-                        className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center border"
-                        style={{
-                          backgroundColor: `${accentColor}18`,
-                          borderColor: `${accentColor}35`,
-                          color: accentColor,
-                        }}
-                      >
-                        <FileCheck className="w-5 h-5" />
-                      </div>
-                      <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Revision Notes Saved Yet</div>
-                      <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                        Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to record key topic summaries and cheat sheets.
-                      </p>
-                    </div>
-                  ) : (
-                    examData.revisionNotes
-                      .filter(
-                        (n) =>
-                          !searchQuery ||
-                          n.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          n.summary.toLowerCase().includes(searchQuery.toLowerCase())
-                      )
-                      .map((n) => (
-                        <div
-                          key={n.id}
-                          className={`p-3 rounded-xl border transition-colors space-y-2 ${
-                            isDark ? 'bg-[#111315] border-[#292C30] hover:border-[#383C42]' : 'bg-[#F9FAFB] border-[#E5E7EB] hover:border-[#D1D5DB]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>{n.title}</span>
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#12241C] text-[#34D399] font-medium border border-[#34D399]/25">
-                              {n.subject}
-                            </span>
-                          </div>
-                          <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                            {n.summary}
-                          </p>
-                          {n.keyPoints && n.keyPoints.length > 0 && (
-                            <div className={`space-y-1 pl-3 border-l text-[10px] ${isDark ? 'border-[#34D399]/30 text-[#D1D5DB]' : 'border-[#34D399]/40 text-[#374151]'}`}>
-                              {n.keyPoints.map((p, idx) => (
-                                <div key={idx}>• {p}</div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      ))
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+          <ExamView
+            externalSearchQuery={searchQuery}
+            isDark={isDark}
+            accentColor={accentColor}
+          />
         )}
 
         {/* ========================================================== */}
