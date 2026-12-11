@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     AI_PROVIDER: str = "gemini"
     AI_MODEL: str = "gemini-3.6-flash"
 
+    # Dedicated Resume ATS AI Configuration (isolated from shared AI settings)
+    RESUME_AI_API_KEY: str = ""
+    RESUME_AI_PROVIDER: str = "gemini"
+    RESUME_AI_MODEL: str = "gemini-3.8-flash"
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, v: Union[str, List[str]]) -> List[str]:
