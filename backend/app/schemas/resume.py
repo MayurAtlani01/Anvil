@@ -42,6 +42,8 @@ RecommendationPriority = Literal["high", "medium", "low"]
 RecommendationCategory = Literal[
     "resume_presentation",
     "skill_development",
+    "project_improvement",
+    "interview_preparation",
     "project_depth",
     "experience_framing",
     "other",
@@ -102,6 +104,7 @@ class ResumeEvidence(ResumeBaseModel):
 
     quote: str = Field(..., min_length=1, max_length=1000)
     source_section: str = Field(..., min_length=1, max_length=100)
+    is_verified: bool = Field(default=False)
 
     @field_validator("quote")
     @classmethod
@@ -176,6 +179,14 @@ class CandidateExperience(ResumeBaseModel):
     achievements: List[str] = Field(default_factory=list)
     evidence: List[ResumeEvidence] = Field(default_factory=list)
 
+    @field_validator("organization", "duration", mode="before")
+    @classmethod
+    def normalize_optional_str(cls, v: Optional[object]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = str(v).strip()
+        return cleaned or None
+
 
 class CandidateEducation(ResumeBaseModel):
     qualification: str = Field(..., min_length=1, max_length=200)
@@ -184,9 +195,9 @@ class CandidateEducation(ResumeBaseModel):
     graduation_year: Optional[str] = Field(None, max_length=32)
     supporting_evidence: List[ResumeEvidence] = Field(default_factory=list)
 
-    @field_validator("graduation_year", mode="before")
+    @field_validator("field_of_study", "graduation_year", mode="before")
     @classmethod
-    def coerce_graduation_year(cls, v: Optional[object]) -> Optional[str]:
+    def coerce_optional_education_str(cls, v: Optional[object]) -> Optional[str]:
         if v is None:
             return None
         cleaned = str(v).strip()
