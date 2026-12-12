@@ -4,6 +4,8 @@ import {
   ExamQuizGenerateResponse,
   ExamRevisionNoteGeneratePayload,
   ExamRevisionNoteGenerated,
+  PyqConfidence,
+  PyqQuestionType,
 } from '@/types';
 
 export class ExamAIError extends Error {
@@ -136,6 +138,118 @@ export async function generateExamQuiz(
 ): Promise<ExamQuizGenerateResponse> {
   return examAiPost<ExamQuizGeneratePayload, ExamQuizGenerateResponse>(
     '/api/exam/quiz/generate',
+    payload
+  );
+}
+
+export interface BackendPyqExtractResponse {
+  filename: string;
+  status: 'extracted' | 'scanned' | 'encrypted' | 'error';
+  error?: string | null;
+  pageCount: number;
+  pages: Array<{ pageNumber: number; text: string; charCount: number }>;
+  metadataHints: {
+    examYear?: number | null;
+    paperCode?: string | null;
+    examType?: string | null;
+  };
+  questions: Array<{
+    id: string;
+    sourceDocId: string;
+    sourceFilename: string;
+    pageNumber: number;
+    questionNumber?: string;
+    originalText: string;
+    normalisedText: string;
+    examYear?: number | null;
+    marks?: number | null;
+    questionType: PyqQuestionType;
+    commandWord?: string;
+    hasSubQuestions?: boolean;
+    extractionConfidence: PyqConfidence;
+    topicConfidence: PyqConfidence;
+  }>;
+}
+
+export async function extractPyqPdfViaBackend(
+  file: File,
+  sourceDocId: string,
+  examYear?: number
+): Promise<BackendPyqExtractResponse> {
+  const config = await getAPIConfig();
+  const baseUrl = (config.backendUrl?.trim() || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+  const params = new URLSearchParams({ source_doc_id: sourceDocId });
+  if (examYear !== undefined) params.set('exam_year', String(examYear));
+  const url = `${baseUrl}/api/exam/pyq-patterns/extract-pdf?${params.toString()}`;
+
+  const formData = new FormData();
+  formData.append('file', file, file.name);
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: config.apiKey ? { 'X-API-Key': config.apiKey } : undefined,
+      body: formData,
+    });
+  } catch {
+    throw new ExamAIError(
+      0,
+      `Backend unavailable at ${baseUrl}. Falling back to local PDF extractor.`
+    );
+  }
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new ExamAIError(response.status, extractErrorDetail(errText, response.status));
+  }
+
+  return (await response.json()) as BackendPyqExtractResponse;
+}
+
+export interface PyqPatternAnalyzePayload {
+  questions: Array<{
+    id: string;
+    text: string;
+    examYear?: number;
+    marks?: number;
+  }>;
+  subjectHint?: string;
+  syllabusSubjects: Array<{
+    id: string;
+    name: string;
+    chapters: Array<{ id: string; title: string; topics: string[] }>;
+  }>;
+}
+
+export interface PyqPatternAnalyzeApiResponse {
+  enrichments: Array<{
+    questionId: string;
+    normalisedText?: string;
+    topic: string;
+    suggestedChapterId?: string;
+    suggestedChapterTitle?: string;
+    questionType: PyqQuestionType;
+    commandWord?: string;
+    conceptTag?: string;
+    topicConfidence: PyqConfidence;
+  }>;
+  similarityGroups: Array<{
+    groupId: string;
+    conceptLabel: string;
+    matchKind: 'exact' | 'paraphrase' | 'shared_concept';
+    rationale: string;
+    questionIds: string[];
+    confidence: PyqConfidence;
+  }>;
+  aiModel?: string;
+}
+
+export async function analyzePyqPatternsWithAi(
+  payload: PyqPatternAnalyzePayload
+): Promise<PyqPatternAnalyzeApiResponse> {
+  return examAiPost<PyqPatternAnalyzePayload, PyqPatternAnalyzeApiResponse>(
+    '/api/exam/pyq-patterns/analyze',
     payload
   );
 }

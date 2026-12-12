@@ -40,11 +40,23 @@ import {
   Sun,
   Palette,
   Trash2,
+  Sigma,
+  ScrollText,
+  Timer,
+  Layers,
 } from 'lucide-react';
 import logoImg from '@/assets/logo.png';
-import { useModeStore } from '@/store/useModeStore';
+import {
+  ExamSectionId,
+  InterviewSectionId,
+  resolveExamSection,
+  resolveInterviewSection,
+  useModeStore,
+} from '@/store/useModeStore';
+import { useExamStore } from '@/store/useExamStore';
 import { useToastStore } from '@/store/useToastStore';
 import { useThemeStore, PRESET_ACCENT_COLORS, ThemeMode } from '@/store/useThemeStore';
+import { SideSectionNav, SideSectionNavItem } from './SideSectionNav';
 import { Modal } from './Modal';
 import { Progress } from './Progress';
 import { storage } from '@/services/storage/storage';
@@ -67,7 +79,16 @@ function getContrastTextColor(hex: string): string {
 }
 
 export const SidePanelShell: React.FC = () => {
-  const { mode, setMode } = useModeStore();
+  const { mode, subView, examSection, interviewSection, setMode, setSubView } = useModeStore();
+  const {
+    syllabusSubjects,
+    allFormulas,
+    allPyqs,
+    questionBank,
+    allRevisionNotes,
+    quizzes,
+    pomodoroState,
+  } = useExamStore();
   const { addToast } = useToastStore();
   const { theme, accentColor, setTheme, setAccentColor, hydrate: hydrateTheme } = useThemeStore();
 
@@ -126,8 +147,13 @@ export const SidePanelShell: React.FC = () => {
     resume: ResumeAnalysis | null;
   }>({ sessions: [], questions: [], resume: null });
 
-  // Interactive Interview Mode State
-  const [interviewSubTab, setInterviewSubTab] = useState<'questions' | 'mock' | 'resume' | 'history'>('questions');
+  // Interactive Interview Mode State (routed directly via primary side navigation)
+  const activeExamSection: ExamSectionId =
+    mode === 'exam' ? resolveExamSection(subView) : examSection;
+  const activeInterviewSection: InterviewSectionId =
+    mode === 'interview' ? resolveInterviewSection(subView) : interviewSection;
+  const setInterviewSubTab = (tab: InterviewSectionId) => setSubView(tab);
+
   const [selectedInterviewCategory, setSelectedInterviewCategory] = useState<'all' | 'dsa' | 'system_design' | 'technical' | 'hr'>('all');
   const [selectedInterviewDifficulty, setSelectedInterviewDifficulty] = useState<DifficultyLevel | 'all'>('all');
   const [expandedQuestionId, setExpandedQuestionId] = useState<string | null>(null);
@@ -255,7 +281,10 @@ export const SidePanelShell: React.FC = () => {
   useEffect(() => {
     const handleStorageChange = (changes: { [key: string]: chrome.storage.StorageChange }) => {
       const changedKeys = Object.keys(changes);
-      if (changes.anvil_mode?.newValue && changes.anvil_mode.newValue !== mode) {
+      if (changes.anvil_active_mode?.newValue?.mode) {
+        const nextActive = changes.anvil_active_mode.newValue as { mode: Mode; subView?: string };
+        setMode(nextActive.mode, nextActive.subView);
+      } else if (changes.anvil_mode?.newValue && changes.anvil_mode.newValue !== mode) {
         setMode(changes.anvil_mode.newValue as Mode);
       }
       if (changes.anvil_theme?.newValue && changes.anvil_theme.newValue !== theme) {
@@ -508,6 +537,75 @@ export const SidePanelShell: React.FC = () => {
     });
   };
 
+  const examNavItems: SideSectionNavItem<ExamSectionId>[] = [
+    { id: 'syllabus', label: 'Syllabus Tracker', shortLabel: 'Syllabus', icon: BookMarked, badge: syllabusSubjects.length },
+    { id: 'formulas', label: 'Formula Repository', shortLabel: 'Formulas', icon: Sigma, badge: allFormulas.length },
+    {
+      id: 'timer',
+      label: 'Pomodoro Timer',
+      shortLabel: 'Timer',
+      icon: Timer,
+      activeDot: pomodoroState.status === 'running',
+    },
+    {
+      id: 'pyqs',
+      label: 'Question Bank & PYQs',
+      shortLabel: 'Q-Bank',
+      icon: FileText,
+      badge: questionBank.length + allPyqs.length,
+    },
+    { id: 'patterns', label: 'PYQ Pattern Explorer', shortLabel: 'Patterns', icon: Layers },
+    { id: 'revision', label: 'Revision Notes', shortLabel: 'Notes', icon: ScrollText, badge: allRevisionNotes.length },
+    { id: 'quizzes', label: 'Practice Quizzes', shortLabel: 'Quizzes', icon: Sparkles, badge: quizzes.length },
+  ];
+
+  const interviewNavItems: SideSectionNavItem<InterviewSectionId>[] = [
+    {
+      id: 'questions',
+      label: 'Interview Questions',
+      shortLabel: 'Questions',
+      icon: FileText,
+      badge: interviewData.questions.length,
+    },
+    {
+      id: 'mock',
+      label: 'Live Mock',
+      shortLabel: 'Live Mock',
+      icon: Play,
+      activeDot: Boolean(activeMockSession),
+    },
+    { id: 'resume', label: 'Resume ATS', shortLabel: 'Resume', icon: Upload },
+    {
+      id: 'history',
+      label: 'Interview History',
+      shortLabel: 'History',
+      icon: Clock,
+      badge: interviewData.sessions.length,
+    },
+  ];
+
+  const showTopSearchBar =
+    mode === 'reading' ||
+    (mode === 'exam' && activeExamSection !== 'timer') ||
+    (mode === 'interview' &&
+      (activeInterviewSection === 'questions' || activeInterviewSection === 'history'));
+
+  const scopedSearchPlaceholder = (() => {
+    if (mode === 'exam') {
+      if (activeExamSection === 'syllabus') return 'Search syllabus subjects, chapters & topics...';
+      if (activeExamSection === 'formulas') return 'Search formulas, variables & tags...';
+      if (activeExamSection === 'pyqs') return 'Search saved questions & PYQs...';
+      if (activeExamSection === 'patterns') return 'Search extracted PYQs, topics & filenames...';
+      if (activeExamSection === 'revision') return 'Search revision notes...';
+      if (activeExamSection === 'quizzes') return 'Search quizzes & questions...';
+    }
+    if (mode === 'interview') {
+      if (activeInterviewSection === 'questions') return 'Search interview questions...';
+      if (activeInterviewSection === 'history') return 'Search interview sessions...';
+    }
+    return 'Search notes, bookmarks, flashcards...';
+  })();
+
   return (
     <div
       className={`flex flex-col h-screen w-full select-none font-sans overflow-hidden transition-colors duration-200 ${
@@ -517,7 +615,7 @@ export const SidePanelShell: React.FC = () => {
       {/* ============================================================ */}
       {/* 1. TOP BAR & COMPANION HERO HEADER                           */}
       {/* ============================================================ */}
-      <header className="p-4 pb-0 z-20">
+      <header className={`${mode === 'reading' ? 'p-4 pb-0' : 'px-3 pt-3 pb-0'} z-20`}>
         {/* Top bar row: Title dropdown + Window controls */}
         <div className="flex items-center justify-between">
           {/* Logo, Brand & Dropdown Switcher */}
@@ -613,208 +711,211 @@ export const SidePanelShell: React.FC = () => {
             )}
           </div>
 
-          {/* Top Right Window Controls */}
-          <div className="flex items-center gap-1.5 z-30">
-            <button
-              type="button"
-              onClick={() => {
-                setIsPinned(!isPinned);
-                addToast({
-                  type: 'info',
-                  message: !isPinned ? 'Side panel pinned.' : 'Side panel unpinned.',
-                });
-              }}
-              title={isPinned ? 'Unpin' : 'Pin side panel'}
-              style={isPinned ? { color: accentColor, backgroundColor: `${accentColor}18` } : undefined}
-              className={`p-1.5 rounded-md transition-colors ${
-                isPinned
-                  ? ''
-                  : isDark
-                  ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
-                  : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
-              }`}
-            >
-              <Pin className="w-3.5 h-3.5 rotate-45" />
-            </button>
+          {/* Top Right Window Controls (Reading Mode only; Exam/Interview rely on native Chrome panel controls) */}
+          {mode === 'reading' ? (
+            <div className="flex items-center gap-1.5 z-30">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPinned(!isPinned);
+                  addToast({
+                    type: 'info',
+                    message: !isPinned ? 'Side panel pinned.' : 'Side panel unpinned.',
+                  });
+                }}
+                title={isPinned ? 'Unpin' : 'Pin side panel'}
+                style={isPinned ? { color: accentColor, backgroundColor: `${accentColor}18` } : undefined}
+                className={`p-1.5 rounded-md transition-colors ${
+                  isPinned
+                    ? ''
+                    : isDark
+                    ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
+                    : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
+                }`}
+              >
+                <Pin className="w-3.5 h-3.5 rotate-45" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setIsMinimized(!isMinimized)}
-              title="Minimize"
-              className={`p-1.5 rounded-md transition-colors ${
-                isDark
-                  ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
-                  : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
-              }`}
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
+              <button
+                type="button"
+                onClick={() => setIsMinimized(!isMinimized)}
+                title="Minimize"
+                className={`p-1.5 rounded-md transition-colors ${
+                  isDark
+                    ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
+                    : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
+                }`}
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => window.close()}
-              title="Close side panel"
-              className={`p-1.5 rounded-md transition-colors ${
-                isDark
-                  ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
-                  : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
+              <button
+                type="button"
+                onClick={() => window.close()}
+                title="Close side panel"
+                className={`p-1.5 rounded-md transition-colors ${
+                  isDark
+                    ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
+                    : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
+                }`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div
+              className={`flex items-center gap-0.5 p-0.5 rounded-lg border text-[11px] font-medium ${
+                isDark ? 'bg-[#141619] border-[#24272C]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
               }`}
+              role="tablist"
+              aria-label="Study mode quick switch"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+              {(['reading', 'exam', 'interview'] as const).map((item) => {
+                const active = mode === item;
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleSelectMode(item)}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: `${accentColor}1C`,
+                            color: accentColor,
+                          }
+                        : undefined
+                    }
+                    className={`px-2 py-1 rounded-md capitalize transition-colors cursor-pointer ${
+                      active
+                        ? 'font-semibold'
+                        : isDark
+                        ? 'text-[#8E9299] hover:text-[#F5F5F4]'
+                        : 'text-[#6B7280] hover:text-[#111827]'
+                    }`}
+                  >
+                    {item}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </header>
 
       {/* ============================================================ */}
-      {/* 2. THREE-OPTION MODE NAVIGATION SELECTOR                      */}
+      {/* 2. MODE NAVIGATION SELECTOR (Reading Mode only; Exam/Interview use Header + Left Nav) */}
       {/* ============================================================ */}
-      <section className="px-4 mt-2.5 z-10">
-        <div className="grid grid-cols-3 gap-2">
-          {/* 1. Reading */}
-          <button
-            type="button"
-            onClick={() => handleSelectMode('reading')}
-            style={
-              mode === 'reading'
-                ? {
-                    borderColor: accentColor,
-                    color: accentColor,
-                    backgroundColor: `${accentColor}18`,
-                  }
-                : undefined
-            }
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-              mode === 'reading'
-                ? 'border-[1.5px]'
-                : isDark
-                ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
-                : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
-            }`}
-          >
-            <BookOpen
-              className="w-3.5 h-3.5"
-              style={{ color: mode === 'reading' ? accentColor : undefined }}
-            />
-            <span>Reading</span>
-          </button>
-
-          {/* 2. Exam */}
-          <button
-            type="button"
-            onClick={() => handleSelectMode('exam')}
-            style={
-              mode === 'exam'
-                ? {
-                    borderColor: accentColor,
-                    color: accentColor,
-                    backgroundColor: `${accentColor}18`,
-                  }
-                : undefined
-            }
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-              mode === 'exam'
-                ? 'border-[1.5px]'
-                : isDark
-                ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
-                : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
-            }`}
-          >
-            <GraduationCap
-              className="w-3.5 h-3.5"
-              style={{ color: mode === 'exam' ? accentColor : undefined }}
-            />
-            <span>Exam</span>
-          </button>
-
-          {/* 3. Interview */}
-          <button
-            type="button"
-            onClick={() => handleSelectMode('interview')}
-            style={
-              mode === 'interview'
-                ? {
-                    borderColor: accentColor,
-                    color: accentColor,
-                    backgroundColor: `${accentColor}18`,
-                  }
-                : undefined
-            }
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-              mode === 'interview'
-                ? 'border-[1.5px]'
-                : isDark
-                ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
-                : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
-            }`}
-          >
-            <Briefcase
-              className="w-3.5 h-3.5"
-              style={{ color: mode === 'interview' ? accentColor : undefined }}
-            />
-            <span>Interview</span>
-          </button>
-        </div>
-      </section>
-
-      {/* ============================================================ */}
-      {/* 3. SEARCH FIELD WITH REAL-TIME CLEAR & CTRL + K               */}
-      {/* ============================================================ */}
-      <section className="px-4 mt-2.5 z-10">
-        <div
-          onClick={() => searchInputRef.current?.focus()}
-          className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-all cursor-text ${
-            isDark
-              ? 'bg-[#17191C] border-[#292C30] focus-within:border-[#383C42]'
-              : 'bg-[#FFFFFF] border-[#E5E7EB] focus-within:border-[#D1D5DB] shadow-xs'
-          }`}
-        >
-          <Search className="w-3.5 h-3.5 text-[#73767C] shrink-0" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search questions, formulas, topics..."
-            className={`w-full bg-transparent text-xs focus:outline-none ${
-              isDark ? 'text-[#F5F5F4] placeholder:text-[#73767C]' : 'text-[#111827] placeholder:text-[#9CA3AF]'
-            }`}
-          />
-          {searchQuery ? (
+      {mode === 'reading' && (
+        <section className="px-4 mt-2.5 z-10">
+          <div className="grid grid-cols-3 gap-2">
+            {/* 1. Reading */}
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setSearchQuery('');
+              onClick={() => handleSelectMode('reading')}
+              style={{
+                borderColor: accentColor,
+                color: accentColor,
+                backgroundColor: `${accentColor}18`,
               }}
-              className="text-[#73767C] hover:text-[#F5F5F4] p-0.5"
+              className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer border-[1.5px]"
             >
-              <X className="w-3 h-3" />
+              <BookOpen className="w-3.5 h-3.5" style={{ color: accentColor }} />
+              <span>Reading</span>
             </button>
-          ) : (
-            <div className="flex items-center gap-1 shrink-0 select-none pointer-events-none">
-              <kbd
-                className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${
-                  isDark
-                    ? 'text-[#73767C] bg-[#111315] border-[#292C30]'
-                    : 'text-[#6B7280] bg-[#F3F4F6] border-[#E5E7EB]'
-                }`}
+
+            {/* 2. Exam */}
+            <button
+              type="button"
+              onClick={() => handleSelectMode('exam')}
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                isDark
+                  ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
+                  : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
+              }`}
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              <span>Exam</span>
+            </button>
+
+            {/* 3. Interview */}
+            <button
+              type="button"
+              onClick={() => handleSelectMode('interview')}
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                isDark
+                  ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
+                  : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
+              }`}
+            >
+              <Briefcase className="w-3.5 h-3.5" />
+              <span>Interview</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* ============================================================ */}
+      {/* 3. SCOPED SEARCH FIELD WITH REAL-TIME CLEAR & CTRL + K       */}
+      {/* ============================================================ */}
+      {showTopSearchBar && (
+        <section className={`${mode === 'reading' ? 'px-4 mt-2.5' : 'px-3 mt-2'} z-10`}>
+          <div
+            onClick={() => searchInputRef.current?.focus()}
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-all cursor-text ${
+              isDark
+                ? 'bg-[#17191C] border-[#292C30] focus-within:border-[#383C42]'
+                : 'bg-[#FFFFFF] border-[#E5E7EB] focus-within:border-[#D1D5DB] shadow-xs'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5 text-[#73767C] shrink-0" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={scopedSearchPlaceholder}
+              className={`w-full bg-transparent text-xs focus:outline-none ${
+                isDark ? 'text-[#F5F5F4] placeholder:text-[#73767C]' : 'text-[#111827] placeholder:text-[#9CA3AF]'
+              }`}
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSearchQuery('');
+                }}
+                className="text-[#73767C] hover:text-[#F5F5F4] p-0.5"
               >
-                Ctrl
-              </kbd>
-              <kbd
-                className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${
-                  isDark
-                    ? 'text-[#73767C] bg-[#111315] border-[#292C30]'
-                    : 'text-[#6B7280] bg-[#F3F4F6] border-[#E5E7EB]'
-                }`}
-              >
-                K
-              </kbd>
-            </div>
-          )}
-        </div>
-      </section>
+                <X className="w-3 h-3" />
+              </button>
+            ) : (
+              <div className="flex items-center gap-1 shrink-0 select-none pointer-events-none">
+                <kbd
+                  className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${
+                    isDark
+                      ? 'text-[#73767C] bg-[#111315] border-[#292C30]'
+                      : 'text-[#6B7280] bg-[#F3F4F6] border-[#E5E7EB]'
+                  }`}
+                >
+                  Ctrl
+                </kbd>
+                <kbd
+                  className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${
+                    isDark
+                      ? 'text-[#73767C] bg-[#111315] border-[#292C30]'
+                      : 'text-[#6B7280] bg-[#F3F4F6] border-[#E5E7EB]'
+                  }`}
+                >
+                  K
+                </kbd>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* ============================================================ */}
       {/* READING MODE: FOCUS TOGGLE                                   */}
@@ -884,64 +985,62 @@ export const SidePanelShell: React.FC = () => {
       {/* ============================================================ */}
       {/* 5. INTERACTIVE WORKSPACE & REPOSITORY (BY MODE)              */}
       {/* ============================================================ */}
-      <main className="px-4 mt-3 flex-1 flex flex-col z-10 min-h-0 overflow-y-auto">
+      <main className={`${mode === 'reading' ? 'px-4 mt-3 pb-3' : 'px-3 mt-2 pb-2.5'} flex-1 flex flex-col z-10 min-h-0 overflow-hidden`}>
         {/* ========================================================== */}
-        {/* INTERVIEW MODE WORKSPACE                                   */}
+        {/* INTERVIEW MODE WORKSPACE (PRIMARY SIDE NAV + DIRECT SECTION)*/}
         {/* ========================================================== */}
         {mode === 'interview' && (
-          <div
-            className={`rounded-2xl border p-3.5 flex flex-col flex-1 overflow-y-auto ${
-              isDark ? 'bg-[#17191C] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
-            }`}
-          >
-            {/* Sub-Navigation Tabs */}
-            <div className={`flex items-center justify-between pb-2 mb-3 border-b ${isDark ? 'border-[#292C30]' : 'border-[#E5E7EB]'}`}>
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                {[
-                  { id: 'questions', label: `Questions (${interviewData.questions.length})` },
-                  { id: 'mock', label: 'Live Mock' },
-                  { id: 'resume', label: 'Resume ATS' },
-                  { id: 'history', label: `History (${interviewData.sessions.length})` },
-                ].map((t) => (
+          <div className="flex gap-2 flex-1 min-h-0">
+            <SideSectionNav
+              items={interviewNavItems}
+              activeId={activeInterviewSection}
+              onSelect={setInterviewSubTab}
+              isDark={isDark}
+              accentColor={accentColor}
+              ariaLabel="Interview Mode Sections"
+            />
+
+            <div
+              className={`rounded-xl border p-3 flex flex-col flex-1 min-w-0 overflow-hidden ${
+                isDark ? 'bg-[#141619] border-[#24272C]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
+              }`}
+            >
+              {/* Single-Section Title Header (No duplicate sub-tab strip) */}
+              <div className={`flex items-center justify-between gap-2 pb-2 mb-2 border-b shrink-0 ${isDark ? 'border-[#24272C]' : 'border-[#E5E7EB]'}`}>
+                <div className="min-w-0">
+                  <h2 className={`text-xs font-bold truncate ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+                    {activeInterviewSection === 'questions' && 'Interview Questions'}
+                    {activeInterviewSection === 'mock' && 'Live Mock'}
+                    {activeInterviewSection === 'resume' && 'Resume ATS'}
+                    {activeInterviewSection === 'history' && 'Interview History'}
+                  </h2>
+                  <p className={`text-[10px] truncate ${isDark ? 'text-[#73767C]' : 'text-[#6B7280]'}`}>
+                    {activeInterviewSection === 'questions' && `${interviewData.questions.length} practice prompts`}
+                    {activeInterviewSection === 'mock' && 'Simulated technical & behavioral rounds'}
+                    {activeInterviewSection === 'resume' && 'ATS keyword & role alignment'}
+                    {activeInterviewSection === 'history' && `${interviewData.sessions.length} completed sessions`}
+                  </p>
+                </div>
+
+                {activeInterviewSection === 'questions' && (
                   <button
-                    key={t.id}
                     type="button"
-                    onClick={() => setInterviewSubTab(t.id as any)}
-                    style={
-                      interviewSubTab === t.id
-                        ? {
-                            backgroundColor: `${accentColor}18`,
-                            color: accentColor,
-                            borderColor: `${accentColor}40`,
-                          }
-                        : undefined
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                      interviewSubTab === t.id
-                        ? 'border shadow-xs'
-                        : isDark
-                        ? 'text-[#A7A9AD] hover:text-[#F5F5F4] hover:bg-[#111315]'
-                        : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]'
-                    }`}
+                    onClick={() => setShowAddNotesModal(true)}
+                    style={{
+                      backgroundColor: `${accentColor}16`,
+                      borderColor: `${accentColor}35`,
+                      color: accentColor,
+                    }}
+                    className="px-2.5 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer hover:opacity-90"
                   >
-                    {t.label}
+                    <Plus className="w-3 h-3" />
+                    <span>Add Question</span>
                   </button>
-                ))}
+                )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowAddNotesModal(true)}
-                style={{ color: accentColor }}
-                className="text-[10px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer ml-2 hover:opacity-80"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Add</span>
-              </button>
-            </div>
-
-            {/* TAB 1: QUESTION BANK */}
-            {interviewSubTab === 'questions' && (
+              {/* SECTION 1: QUESTIONS */}
+              {activeInterviewSection === 'questions' && (
               <div className="space-y-2.5 overflow-y-auto flex-1">
                 {/* Track Selector Filter Chips */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-[10px]">
@@ -1184,8 +1283,8 @@ export const SidePanelShell: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 2: LIVE MOCK SESSION RUNNER */}
-            {interviewSubTab === 'mock' && (
+            {/* SECTION 2: LIVE MOCK SESSION RUNNER */}
+            {activeInterviewSection === 'mock' && (
               <div className="space-y-3 overflow-y-auto flex-1">
                 {activeMockSession ? (
                   /* Active Live Mock Session in progress */
@@ -1412,8 +1511,8 @@ export const SidePanelShell: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 3: RESUME ATS MATCHER */}
-            {interviewSubTab === 'resume' && (
+            {/* SECTION 3: RESUME ATS MATCHER */}
+            {activeInterviewSection === 'resume' && (
               <div className="space-y-3 overflow-y-auto flex-1">
                 {interviewData.resume && (
                   <div className={`p-3.5 rounded-xl border space-y-3 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
@@ -1537,8 +1636,8 @@ export const SidePanelShell: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 4: MOCK SESSIONS HISTORY */}
-            {interviewSubTab === 'history' && (
+            {/* SECTION 4: MOCK SESSIONS HISTORY */}
+            {activeInterviewSection === 'history' && (
               <div className="space-y-2 overflow-y-auto flex-1">
                 {interviewData.sessions.length === 0 ? (
                   <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
@@ -1554,11 +1653,20 @@ export const SidePanelShell: React.FC = () => {
                     </div>
                     <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Interview Sessions Yet</div>
                     <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                      Head to the <span className="font-semibold" style={{ color: accentColor }}>Live Mock</span> tab to run your first timed interview practice round!
+                      Open <span className="font-semibold" style={{ color: accentColor }}>Live Mock</span> from the side navigation to run your first timed interview round!
                     </p>
                   </div>
                 ) : (
-                  interviewData.sessions.map((s) => (
+                  interviewData.sessions
+                    .filter((s) => {
+                      if (!searchQuery.trim()) return true;
+                      const sq = searchQuery.toLowerCase().trim();
+                      return (
+                        s.roundTitle.toLowerCase().includes(sq) ||
+                        (s.overallFeedback?.summary || '').toLowerCase().includes(sq)
+                      );
+                    })
+                    .map((s) => (
                     <div
                       key={s.id}
                       className={`p-3 rounded-xl border space-y-2 ${
@@ -1600,18 +1708,32 @@ export const SidePanelShell: React.FC = () => {
                 )}
               </div>
             )}
+            </div>
           </div>
         )}
 
         {/* ========================================================== */}
-        {/* EXAM MODE WORKSPACE (ISOLATED IN ExamView)                 */}
+        {/* EXAM MODE WORKSPACE (PRIMARY SIDE NAV + DIRECT SECTION)    */}
         {/* ========================================================== */}
         {mode === 'exam' && (
-          <ExamView
-            externalSearchQuery={searchQuery}
-            isDark={isDark}
-            accentColor={accentColor}
-          />
+          <div className="flex gap-2 flex-1 min-h-0">
+            <SideSectionNav
+              items={examNavItems}
+              activeId={activeExamSection}
+              onSelect={(sec) => setSubView(sec)}
+              isDark={isDark}
+              accentColor={accentColor}
+              ariaLabel="Exam Mode Sections"
+            />
+
+            <ExamView
+              activeSection={activeExamSection}
+              onSelectSection={(sec) => setSubView(sec)}
+              externalSearchQuery={searchQuery}
+              isDark={isDark}
+              accentColor={accentColor}
+            />
+          </div>
         )}
 
         {/* ========================================================== */}

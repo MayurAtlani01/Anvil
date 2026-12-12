@@ -15,6 +15,7 @@ from app.routers import (
     interview,
     progress,
     ai,
+    studio,
 )
 
 logger = logging.getLogger("anvil")
@@ -64,3 +65,4 @@ app.include_router(exam.router)
 app.include_router(interview.router)
 app.include_router(progress.router)
 app.include_router(ai.router)
+app.include_router(studio.router)

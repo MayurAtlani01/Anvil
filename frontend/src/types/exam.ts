@@ -230,3 +230,205 @@ export interface SyllabusParseResult {
   detectedSubjectName: string;
   chapters: ParsedSyllabusChapterDraft[];
 }
+
+// ==========================================
+// PYQ PATTERN EXPLORER TYPES (EXAM-ONLY)
+// ==========================================
+
+export type PyqExamType = 'Regular' | 'Supplementary' | 'Other';
+
+export type PyqQuestionType =
+  | 'Theory'
+  | 'Numerical'
+  | 'Derivation'
+  | 'Algorithm'
+  | 'Construction'
+  | 'Comparison'
+  | 'Short answer'
+  | 'Long answer'
+  | 'MCQ'
+  | 'Other';
+
+export type PyqConfidence = 'high' | 'medium' | 'low';
+
+export type PyqDocumentStatus =
+  | 'pending'
+  | 'extracting'
+  | 'extracted'
+  | 'scanned'
+  | 'encrypted'
+  | 'error';
+
+export interface PyqPageText {
+  pageNumber: number;
+  text: string;
+  charCount: number;
+}
+
+export interface PyqPaperMetadata {
+  subjectId?: string;
+  subjectName: string;
+  university: string;
+  branch: string;
+  semester: string;
+  examYear?: number;
+  examType: PyqExamType;
+  paperCode: string;
+}
+
+export interface PyqPaperDocument {
+  id: string;
+  filename: string;
+  fileSizeBytes: number;
+  pageCount: number;
+  status: PyqDocumentStatus;
+  errorMessage?: string;
+  extractionSource?: 'backend_pypdf' | 'client_fallback';
+  metadata: PyqPaperMetadata;
+  pages?: PyqPageText[];
+}
+
+export interface PyqExtractedQuestion {
+  id: string;
+  sourceDocId: string;
+  sourceFilename: string;
+  pageNumber: number;
+  questionNumber?: string;
+  originalText: string;
+  normalisedText: string;
+  examYear?: number;
+  subjectId?: string;
+  subjectName?: string;
+  chapterId?: string;
+  chapterTitle?: string;
+  topic: string;
+  conceptTag?: string;
+  marks?: number | null;
+  questionType: PyqQuestionType;
+  commandWord?: string;
+  hasSubQuestions?: boolean;
+  extractionConfidence: PyqConfidence;
+  topicConfidence: PyqConfidence;
+  needsReview?: boolean;
+  removed?: boolean;
+}
+
+export interface PyqSimilarityGroup {
+  id: string;
+  conceptLabel: string;
+  matchKind: 'exact' | 'paraphrase' | 'shared_concept';
+  rationale: string;
+  questionIds: string[];
+  confidence: PyqConfidence;
+  source: 'deterministic' | 'ai';
+  reviewStatus: 'suggested' | 'confirmed' | 'rejected';
+}
+
+export interface PyqTopicFrequencyRow {
+  topic: string;
+  chapterId?: string;
+  chapterTitle?: string;
+  questionCount: number;
+  distinctPaperCount: number;
+  paperFrequencyPct: number;
+  totalMarksObserved: number;
+  questionIds: string[];
+}
+
+export interface PyqYearTrendRow {
+  topic: string;
+  yearCounts: Record<string, number>;
+  total: number;
+}
+
+export interface PyqMarksSummary {
+  questionsWithMarks: number;
+  questionsWithoutMarks: number;
+  totalObservedMarks: number;
+  shortCount: number;
+  longCount: number;
+  byTopic: Array<{ topic: string; totalMarks: number; count: number }>;
+  byChapter: Array<{ chapterTitle: string; totalMarks: number; count: number }>;
+  byType: Array<{ questionType: PyqQuestionType; totalMarks: number; count: number }>;
+}
+
+export interface PyqSyllabusCoverage {
+  hasSyllabus: boolean;
+  coveredTopics: Array<{
+    subjectId: string;
+    subjectName: string;
+    chapterId: string;
+    chapterTitle: string;
+    topicTitle: string;
+    questionCount: number;
+    distinctPaperCount: number;
+  }>;
+  uncoveredTopics: Array<{
+    subjectId: string;
+    subjectName: string;
+    chapterId: string;
+    chapterTitle: string;
+    topicTitle: string;
+  }>;
+  unmappedChapters: Array<{
+    subjectName: string;
+    chapterTitle: string;
+  }>;
+  unmatchedQuestionIds: string[];
+}
+
+export interface PyqPatternReportSummary {
+  papersUploaded: number;
+  papersProcessed: number;
+  papersSkippedOrFailed: number;
+  totalExtractedQuestions: number;
+  uniqueQuestions: number;
+  topicsIdentified: number;
+  questionsWithMarks: number;
+  questionsNeedingReview: number;
+}
+
+export interface PyqPatternStats {
+  commandWords: Array<{ word: string; count: number }>;
+  questionTypes: Array<{ type: PyqQuestionType; count: number }>;
+  theoryCount: number;
+  numericalCount: number;
+  derivationCount: number;
+  constructionCount: number;
+  comparisonCount: number;
+  multiPartCount: number;
+}
+
+export interface PyqPatternReport {
+  id: string;
+  title: string;
+  subjectName: string;
+  createdAt: string;
+  updatedAt: string;
+  aiAnalysisStatus: 'completed' | 'deterministic_only' | 'ai_unavailable';
+  aiNotice?: string;
+  documents: PyqPaperDocument[];
+  questions: PyqExtractedQuestion[];
+  similarityGroups: PyqSimilarityGroup[];
+  summary: PyqPatternReportSummary;
+  topicFrequencies: PyqTopicFrequencyRow[];
+  yearTrends: {
+    years: number[];
+    hasUnknownYear: boolean;
+    rows: PyqYearTrendRow[];
+  };
+  marksSummary: PyqMarksSummary;
+  patternStats: PyqPatternStats;
+  syllabusCoverage: PyqSyllabusCoverage;
+}
+
+export interface PyqPatternReportMeta {
+  id: string;
+  title: string;
+  subjectName: string;
+  createdAt: string;
+  updatedAt: string;
+  papersCount: number;
+  questionsCount: number;
+  aiAnalysisStatus: PyqPatternReport['aiAnalysisStatus'];
+}

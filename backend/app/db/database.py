@@ -10,14 +10,20 @@ elif db_url.startswith("postgresql://") and not db_url.startswith("postgresql+")
     db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
 connect_args = {}
+engine_kwargs = {"pool_pre_ping": True, "echo": settings.DEBUG and False}
+
 if db_url.startswith("sqlite"):
     connect_args["check_same_thread"] = False
+else:
+    # Ensure TLS for remote PostgreSQL hosts (e.g. Neon) unless explicitly configured
+    if "sslmode=" not in db_url and "localhost" not in db_url and "127.0.0.1" not in db_url:
+        connect_args["sslmode"] = "require"
+    engine_kwargs["pool_recycle"] = 300
 
 engine = create_engine(
     db_url,
     connect_args=connect_args,
-    pool_pre_ping=True,
-    echo=settings.DEBUG and False,  # set to True for SQL query logging if needed
+    **engine_kwargs,
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

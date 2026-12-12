@@ -647,19 +647,19 @@ function ContentApp() {
     }
   };
 
-  const handleToggleDashboard = (targetMode: 'reading' | 'interview' | 'exam') => {
-    console.log(`[Anvil] Toggle side panel clicked in content script for mode: ${targetMode}, current isSidePanelOpen: ${isSidePanelOpen}`);
+  const handleToggleDashboard = (targetMode: 'reading' | 'interview' | 'exam', subView?: string) => {
+    console.log(`[Anvil] Toggle side panel clicked in content script for mode: ${targetMode}, subView: ${subView || 'default'}, current isSidePanelOpen: ${isSidePanelOpen}`);
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      chrome.runtime.sendMessage({ type: 'TOGGLE_SIDE_PANEL', mode: targetMode }, (res) => {
+      chrome.runtime.sendMessage({ type: 'TOGGLE_SIDE_PANEL', mode: targetMode, subView }, (res) => {
         console.log('[Anvil] Background response for TOGGLE_SIDE_PANEL:', res);
       });
     }
   };
 
-  const handleExpandDashboard = (targetMode: 'reading' | 'interview' | 'exam') => {
-    console.log(`[Anvil] Expand button clicked in content script for mode: ${targetMode}, sending OPEN_SIDE_PANEL`);
+  const handleExpandDashboard = (targetMode: 'reading' | 'interview' | 'exam', subView?: string) => {
+    console.log(`[Anvil] Expand button clicked in content script for mode: ${targetMode}, subView: ${subView || 'default'}, sending OPEN_SIDE_PANEL`);
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL', mode: targetMode }, (res) => {
+      chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL', mode: targetMode, subView }, (res) => {
         console.log('[Anvil] Background response for OPEN_SIDE_PANEL:', res);
       });
     }
@@ -751,7 +751,7 @@ function ContentApp() {
           <InterviewCollapsedRail
             activeFeature={activeInterviewFeature}
             onToggleFeature={handleToggleInterviewFeature}
-            onExpandDashboard={() => handleToggleDashboard('interview')}
+            onExpandDashboard={() => handleToggleDashboard('interview', activeInterviewFeature || undefined)}
             isSidePanelOpen={isSidePanelOpen}
             onCycleMode={handleCycleMode}
             nextModeName={MODE_DISPLAY_NAMES[NEXT_MODE_MAP['interview']]}
@@ -762,7 +762,7 @@ function ContentApp() {
             <FloatingInterviewCard
               feature={activeInterviewFeature}
               onClose={() => setActiveInterviewFeature(null)}
-              onExpandToSidePanel={() => handleExpandDashboard('interview')}
+              onExpandToSidePanel={() => handleExpandDashboard('interview', activeInterviewFeature)}
             />
           )}
         </>
@@ -776,7 +776,7 @@ function ContentApp() {
           <ExamCollapsedRail
             activeFeature={activeExamFeature}
             onToggleFeature={handleToggleExamFeature}
-            onExpandDashboard={() => handleToggleDashboard('exam')}
+            onExpandDashboard={() => handleToggleDashboard('exam', activeExamFeature || undefined)}
             isSidePanelOpen={isSidePanelOpen}
             onCycleMode={handleCycleMode}
             nextModeName={MODE_DISPLAY_NAMES[NEXT_MODE_MAP['exam']]}
@@ -789,7 +789,7 @@ function ContentApp() {
             <FloatingExamCard
               feature={activeExamFeature}
               onClose={() => setActiveExamFeature(null)}
-              onExpandToSidePanel={() => handleExpandDashboard('exam')}
+              onExpandToSidePanel={() => handleExpandDashboard('exam', activeExamFeature)}
             />
           )}
         </>

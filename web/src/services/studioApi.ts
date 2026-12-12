@@ -1,0 +1,356 @@
+import type {
+  ExamAttempt,
+  GeneratedExam,
+  MockExamGenerateRequest,
+  PyqPaperExtractResponse,
+  PyqPatternAnalyzeResponse,
+  ResourceType,
+  StudioAnalytics,
+  StudioCapabilities,
+  StudioResource,
+  StudioSubject,
+} from '@/types/studio';
+
+const WORKSPACE_STORAGE_KEY = 'anvil_web_workspace_id';
+const API_URL_STORAGE_KEY = 'anvil_web_api_url';
+
+export function getApiBaseUrl(): string {
+  const override =
+    typeof window !== 'undefined' ? window.localStorage.getItem(API_URL_STORAGE_KEY) : null;
+  const envUrl = import.meta.env.VITE_API_URL as string | undefined;
+  return (override || envUrl || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+}
+
+export function setCustomApiBaseUrl(url: string): void {
+  if (typeof window === 'undefined') return;
+  const clean = url.trim().replace(/\/+$/, '');
+  if (!clean) {
+    window.localStorage.removeItem(API_URL_STORAGE_KEY);
+  } else {
+    window.localStorage.setItem(API_URL_STORAGE_KEY, clean);
+  }
+}
+
+export function getWorkspaceId(): string {
+  if (typeof window === 'undefined') return 'ws_anvil_local_01';
+  let id = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+  if (!id || !/^[a-zA-Z0-9_-]{8,80}$/.test(id)) {
+    const rand =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+        : Math.random().toString(36).slice(2, 14);
+    id = `ws_${rand}`;
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, id);
+  }
+  return id;
+}
+
+export function setWorkspaceId(newId: string): void {
+  if (typeof window === 'undefined') return;
+  const clean = newId.trim();
+  if (!/^[a-zA-Z0-9_-]{8,80}$/.test(clean)) {
+    throw new Error('Workspace ID must be 8-80 alphanumeric, underscore, or hyphen characters.');
+  }
+  window.localStorage.setItem(WORKSPACE_STORAGE_KEY, clean);
+}
+
+async function requestJson<T>(
+  path: string,
+  options: RequestInit = {},
+  includeWorkspaceHeader = true
+): Promise<T> {
+  const baseUrl = getApiBaseUrl();
+  const headers = new Headers(options.headers || {});
+  if (includeWorkspaceHeader) {
+    headers.set('X-Anvil-Workspace-Id', getWorkspaceId());
+  }
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type') && options.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch {
+    throw new Error(
+      `Cannot reach ANVIL backend at ${baseUrl}. Ensure FastAPI is running and CORS is enabled.`
+    );
+  }
+
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const errBody = await res.json();
+      if (typeof errBody?.detail === 'string') {
+        detail = errBody.detail;
+      } else if (Array.isArray(errBody?.detail)) {
+        detail = errBody.detail.map((e: { msg?: string }) => e.msg || '').filter(Boolean).join('; ');
+      }
+    } catch {
+      // ignore non-json error bodies
+    }
+    throw new Error(detail);
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return res.json() as Promise<T>;
+}
+
+export const studioApi = {
+  getCapabilities: () => requestJson<StudioCapabilities>('/api/studio/capabilities', {}, false),
+
+  listSubjects: () => requestJson<StudioSubject[]>('/api/studio/subjects'),
+
+  createSubject: (payload: {
+    name: string;
+    code?: string;
+    university?: string;
+    course?: string;
+    semester?: string;
+    description?: string;
+  }) =>
+    requestJson<StudioSubject>('/api/studio/subjects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSubject: (subjectId: string) =>
+    requestJson<void>(`/api/studio/subjects/${encodeURIComponent(subjectId)}`, {
+      method: 'DELETE',
+    }),
+
+  listResources: (subjectId?: string, resourceType?: string) => {
+    const params = new URLSearchParams();
+    if (subjectId) params.set('subject_id', subjectId);
+    if (resourceType) params.set('resource_type', resourceType);
+    const qs = params.toString();
+    return requestJson<StudioResource[]>(`/api/studio/resources${qs ? `?${qs}` : ''}`);
+  },
+
+  uploadResource: (payload: {
+    file: File;
+    subjectId?: string;
+    resourceType: ResourceType;
+    university?: string;
+    course?: string;
+    semester?: string;
+    examYear?: number;
+    examType?: string;
+    paperCode?: string;
+  }) => {
+    const form = new FormData();
+    form.append('file', payload.file);
+    if (payload.subjectId) form.append('subject_id', payload.subjectId);
+    form.append('resource_type', payload.resourceType);
+    if (payload.university) form.append('university', payload.university);
+    if (payload.course) form.append('course', payload.course);
+    if (payload.semester) form.append('semester', payload.semester);
+    if (payload.examYear !== undefined) form.append('exam_year', String(payload.examYear));
+    if (payload.examType) form.append('exam_type', payload.examType);
+    if (payload.paperCode) form.append('paper_code', payload.paperCode);
+
+    return requestJson<StudioResource>('/api/studio/resources/upload', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  updateResourceMetadata: (
+    resourceId: string,
+    payload: Partial<{
+      subjectId: string;
+      resourceType: ResourceType;
+      university: string;
+      course: string;
+      semester: string;
+      examYear: number;
+      examType: string;
+      paperCode: string;
+      extractedChapters: string[];
+      metadataConfirmed: boolean;
+    }>
+  ) =>
+    requestJson<StudioResource>(`/api/studio/resources/${encodeURIComponent(resourceId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  fetchResourceBlobUrl: async (resourceId: string): Promise<string> => {
+    const res = await fetch(`${getApiBaseUrl()}/api/studio/resources/${encodeURIComponent(resourceId)}/file`, {
+      headers: { 'X-Anvil-Workspace-Id': getWorkspaceId() },
+    });
+    if (!res.ok) throw new Error('Unable to load stored PDF.');
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  },
+
+  deleteResource: (resourceId: string) =>
+    requestJson<void>(`/api/studio/resources/${encodeURIComponent(resourceId)}`, {
+      method: 'DELETE',
+    }),
+
+  listExams: (subjectId?: string) => {
+    const qs = subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : '';
+    return requestJson<GeneratedExam[]>(`/api/studio/exams${qs}`);
+  },
+
+  generateExam: (payload: MockExamGenerateRequest) =>
+    requestJson<GeneratedExam>('/api/studio/exams/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateExam: (
+    examId: string,
+    payload: {
+      title?: string;
+      markingSchemeConfirmed?: boolean;
+      questions?: Array<{ id: string; questionText?: string; marks?: number; topic?: string }>;
+    }
+  ) =>
+    requestJson<GeneratedExam>(`/api/studio/exams/${encodeURIComponent(examId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteExam: (examId: string) =>
+    requestJson<void>(`/api/studio/exams/${encodeURIComponent(examId)}`, {
+      method: 'DELETE',
+    }),
+
+  listAttempts: (examId?: string) => {
+    const qs = examId ? `?exam_id=${encodeURIComponent(examId)}` : '';
+    return requestJson<ExamAttempt[]>(`/api/studio/attempts${qs}`);
+  },
+
+  startAttempt: (examId: string, submissionMode: 'typed' | 'handwritten_pdf') =>
+    requestJson<ExamAttempt>('/api/studio/attempts/start', {
+      method: 'POST',
+      body: JSON.stringify({ examId, submissionMode }),
+    }),
+
+  saveAttemptAnswers: (
+    attemptId: string,
+    answers: Array<{ questionId: string; typedAnswer?: string; isMarkedForReview: boolean }>,
+    timeSpentSeconds?: number
+  ) =>
+    requestJson<ExamAttempt>(`/api/studio/attempts/${encodeURIComponent(attemptId)}/answers`, {
+      method: 'PUT',
+      body: JSON.stringify({ answers, timeSpentSeconds }),
+    }),
+
+  submitAttempt: (
+    attemptId: string,
+    answers?: Array<{ questionId: string; typedAnswer?: string; isMarkedForReview: boolean }>,
+    timeSpentSeconds?: number
+  ) =>
+    requestJson<ExamAttempt>(`/api/studio/attempts/${encodeURIComponent(attemptId)}/submit`, {
+      method: 'POST',
+      body: answers ? JSON.stringify({ answers, timeSpentSeconds }) : undefined,
+    }),
+
+  uploadHandwrittenAnswerSheet: (attemptId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return requestJson<ExamAttempt>(
+      `/api/studio/attempts/${encodeURIComponent(attemptId)}/handwritten-upload`,
+      {
+        method: 'POST',
+        body: form,
+      }
+    );
+  },
+
+  fetchAnswerSheetBlobUrl: async (attemptId: string): Promise<string> => {
+    const res = await fetch(
+      `${getApiBaseUrl()}/api/studio/attempts/${encodeURIComponent(attemptId)}/answer-sheet/file`,
+      {
+        headers: { 'X-Anvil-Workspace-Id': getWorkspaceId() },
+      }
+    );
+    if (!res.ok) throw new Error('Unable to load uploaded answer sheet PDF.');
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  },
+
+  updateAnswerMappings: (
+    attemptId: string,
+    mappings: Array<{
+      submittedAnswerId: string;
+      questionId?: string | null;
+      ocrExtractedText?: string;
+      needsReview?: boolean;
+    }>
+  ) =>
+    requestJson<ExamAttempt>(`/api/studio/attempts/${encodeURIComponent(attemptId)}/mappings`, {
+      method: 'PATCH',
+      body: JSON.stringify({ mappings }),
+    }),
+
+  evaluateAttempt: (attemptId: string) =>
+    requestJson<ExamAttempt>(`/api/studio/attempts/${encodeURIComponent(attemptId)}/evaluate`, {
+      method: 'POST',
+    }),
+
+  reviewEvaluation: (
+    attemptId: string,
+    evalId: string,
+    payload: { studentOverrideMarks?: number; studentChallengeNote?: string }
+  ) =>
+    requestJson<ExamAttempt>(
+      `/api/studio/attempts/${encodeURIComponent(attemptId)}/evaluations/${encodeURIComponent(evalId)}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  getAnalytics: () => requestJson<StudioAnalytics>('/api/studio/analytics'),
+
+  // Reuse existing PYQ Pattern Explorer endpoints
+  extractPyqPdf: (file: File, sourceDocId?: string, examYear?: number) => {
+    const params = new URLSearchParams();
+    if (sourceDocId) params.set('source_doc_id', sourceDocId);
+    if (examYear !== undefined) params.set('exam_year', String(examYear));
+    const form = new FormData();
+    form.append('file', file);
+    const qs = params.toString();
+    return requestJson<PyqPaperExtractResponse>(
+      `/api/exam/pyq-patterns/extract-pdf${qs ? `?${qs}` : ''}`,
+      {
+        method: 'POST',
+        body: form,
+      },
+      false
+    );
+  },
+
+  analyzePyqPatterns: (payload: {
+    subjectName?: string;
+    syllabusChapters?: Array<{ id: string; title: string; topics?: string[] }>;
+    questions: Array<{
+      id: string;
+      sourceDocId: string;
+      sourceFilename: string;
+      pageNumber: number;
+      questionLabel?: string | null;
+      originalText: string;
+      marks?: number | null;
+      examYear?: number | null;
+      commandWord?: string | null;
+    }>;
+  }) =>
+    requestJson<PyqPatternAnalyzeResponse>(
+      '/api/exam/pyq-patterns/analyze',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      false
+    ),
+};

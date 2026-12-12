@@ -41,11 +41,13 @@ export type AnvilMessage =
       type: 'OPEN_SIDE_PANEL';
       tabId?: number;
       mode?: 'reading' | 'interview' | 'exam';
+      subView?: string;
     }
   | {
       type: 'TOGGLE_SIDE_PANEL';
       tabId?: number;
       mode?: 'reading' | 'interview' | 'exam';
+      subView?: string;
     }
   | {
       type: 'CLOSE_SIDE_PANEL';

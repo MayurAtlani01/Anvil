@@ -89,8 +89,14 @@ export const App: React.FC<AppProps> = ({ surface }) => {
     });
 
     const handleStorageChange = (changes: { [key: string]: chrome.storage.StorageChange }) => {
-      if (changes.anvil_mode?.newValue) {
-        setMode(changes.anvil_mode.newValue as any);
+      if (changes.anvil_active_mode?.newValue?.mode) {
+        const nextActive = changes.anvil_active_mode.newValue as { mode: any; subView?: string };
+        setMode(nextActive.mode, nextActive.subView);
+      } else if (changes.anvil_mode?.newValue) {
+        const nextMode = changes.anvil_mode.newValue as any;
+        if (useModeStore.getState().mode !== nextMode) {
+          setMode(nextMode);
+        }
       }
       if (changes.anvil_accent_color?.newValue) {
         useThemeStore.getState().setAccentColor(changes.anvil_accent_color.newValue, false);

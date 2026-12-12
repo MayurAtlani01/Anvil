@@ -1,5 +1,5 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -17,8 +17,16 @@ from app.schemas.exam import (
     ExamRevisionNoteGenerateResponse,
     ExamQuizGenerateRequest,
     ExamQuizGenerateResponse,
+    PyqPaperExtractResponse,
+    PyqPatternAnalyzeRequest,
+    PyqPatternAnalyzeResponse,
 )
 from app.services.ai_service import ai_service
+from app.services.pyq_parser import (
+    MAX_PDF_BYTES,
+    extract_pdf_pages_pypdf,
+    parse_questions_from_pages,
+)
 
 router = APIRouter(prefix="/api/exam", tags=["Exam Mode"])
 
@@ -437,3 +445,75 @@ async def generate_exam_quiz(body: ExamQuizGenerateRequest):
         subject=body.subject,
         chapter=body.chapter,
     )
+
+
+# ==========================================
+# 7. PYQ PATTERN EXPLORER (TRANSIENT PDF + AI)
+# ==========================================
+
+@router.post("/pyq-patterns/extract-pdf", response_model=PyqPaperExtractResponse)
+async def extract_pyq_pdf(
+    file: UploadFile = File(...),
+    source_doc_id: Optional[str] = Query(None, max_length=120),
+    exam_year: Optional[int] = Query(None, ge=1950, le=2100),
+):
+    """Transiently extract text, metadata hints, and question candidates from a single uploaded PDF.
+    Never writes uploaded PDF binaries to disk or database.
+    """
+    filename = (file.filename or "paper.pdf").strip() or "paper.pdf"
+    if not filename.lower().endswith(".pdf") and (file.content_type or "").lower() not in (
+        "application/pdf",
+        "application/x-pdf",
+        "application/octet-stream",
+        "",
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid file type for '{filename}'. Only PDF documents are supported.",
+        )
+
+    raw_bytes = await file.read()
+    await file.close()
+
+    if len(raw_bytes) > MAX_PDF_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"'{filename}' exceeds maximum PDF upload size of 15 MB.",
+        )
+
+    doc_id = (source_doc_id or f"doc_{abs(hash(filename)) % 1000000}").strip()
+    try:
+        extracted = extract_pdf_pages_pypdf(raw_bytes, filename)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    effective_year = exam_year if exam_year is not None else extracted["metadataHints"].get("examYear")
+    questions = (
+        parse_questions_from_pages(
+            extracted["pages"],
+            source_doc_id=doc_id,
+            filename=filename,
+            exam_year=effective_year,
+        )
+        if extracted["status"] == "extracted"
+        else []
+    )
+
+    return PyqPaperExtractResponse(
+        filename=filename,
+        status=extracted["status"],
+        error=extracted["error"],
+        pageCount=extracted["pageCount"],
+        pages=extracted["pages"],
+        metadataHints=extracted["metadataHints"],
+        questions=questions,
+    )
+
+
+@router.post("/pyq-patterns/analyze", response_model=PyqPatternAnalyzeResponse)
+async def analyze_pyq_patterns(body: PyqPatternAnalyzeRequest):
+    """Statelessly enrich extracted PYQ questions with topic/type classification & similarity groups."""
+    return await ai_service.analyze_pyq_patterns(body)

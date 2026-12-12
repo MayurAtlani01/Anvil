@@ -298,8 +298,14 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
     const tabId = message.tabId || sender.tab?.id;
     const windowId = sender.tab?.windowId;
     if (message.mode) {
-      chrome.storage.local.set({ anvil_mode: message.mode });
-      chrome.runtime.sendMessage({ type: 'NAVIGATE_MODE', mode: message.mode }).catch(() => {});
+      const payload: { anvil_mode: string; anvil_active_mode?: { mode: string; subView: string } } = {
+        anvil_mode: message.mode,
+      };
+      if (message.subView) {
+        payload.anvil_active_mode = { mode: message.mode, subView: message.subView };
+      }
+      chrome.storage.local.set(payload);
+      chrome.runtime.sendMessage({ type: 'NAVIGATE_MODE', mode: message.mode, subView: message.subView }).catch(() => {});
     }
     openSidePanelHelper(tabId, windowId, sendResponse);
     return true;
@@ -314,11 +320,17 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
     const tabId = message.tabId || sender.tab?.id;
     const windowId = sender.tab?.windowId;
     if (message.mode) {
-      chrome.storage.local.set({ anvil_mode: message.mode });
-      chrome.runtime.sendMessage({ type: 'NAVIGATE_MODE', mode: message.mode }).catch(() => {});
+      const payload: { anvil_mode: string; anvil_active_mode?: { mode: string; subView: string } } = {
+        anvil_mode: message.mode,
+      };
+      if (message.subView) {
+        payload.anvil_active_mode = { mode: message.mode, subView: message.subView };
+      }
+      chrome.storage.local.set(payload);
+      chrome.runtime.sendMessage({ type: 'NAVIGATE_MODE', mode: message.mode, subView: message.subView }).catch(() => {});
     }
     console.log('[Anvil Background] Received TOGGLE_SIDE_PANEL, isSidePanelOpen:', isSidePanelOpen);
-    if (isSidePanelOpen) {
+    if (isSidePanelOpen && !message.subView) {
       closeSidePanelHelper(sendResponse);
     } else {
       openSidePanelHelper(tabId, windowId, sendResponse);

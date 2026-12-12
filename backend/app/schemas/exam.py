@@ -205,3 +205,115 @@ class ExamQuizGenerateResponse(BaseModel):
     isAiGenerated: bool = True
     isVerified: bool = False
 
+
+# ==========================================
+# PYQ PATTERN EXPLORER (STATELESS PDF + AI)
+# ==========================================
+
+PyqQuestionTypeLiteral = Literal[
+    "Theory",
+    "Numerical",
+    "Derivation",
+    "Algorithm",
+    "Construction",
+    "Comparison",
+    "Short answer",
+    "Long answer",
+    "MCQ",
+    "Other",
+]
+
+PyqConfidenceLiteral = Literal["high", "medium", "low"]
+
+
+class PyqPageText(BaseModel):
+    pageNumber: int
+    text: str
+    charCount: int = 0
+
+
+class PyqMetadataHints(BaseModel):
+    examYear: Optional[int] = None
+    paperCode: Optional[str] = None
+    examType: Optional[str] = None
+
+
+class PyqExtractedQuestionItem(BaseModel):
+    id: str = Field(..., min_length=1, max_length=120)
+    sourceDocId: str = Field(..., min_length=1, max_length=120)
+    sourceFilename: str = Field(..., min_length=1, max_length=255)
+    pageNumber: int = Field(..., ge=1)
+    questionNumber: Optional[str] = None
+    originalText: str = Field(..., min_length=3, max_length=5000)
+    normalisedText: str = Field(..., min_length=3, max_length=5000)
+    examYear: Optional[int] = Field(None, ge=1950, le=2100)
+    marks: Optional[int] = Field(None, ge=1, le=100)
+    questionType: PyqQuestionTypeLiteral = "Other"
+    commandWord: Optional[str] = None
+    hasSubQuestions: bool = False
+    extractionConfidence: PyqConfidenceLiteral = "medium"
+    topicConfidence: PyqConfidenceLiteral = "low"
+
+
+class PyqPaperExtractResponse(BaseModel):
+    filename: str
+    status: Literal["extracted", "scanned", "encrypted", "error"]
+    error: Optional[str] = None
+    pageCount: int = 0
+    pages: List[PyqPageText] = Field(default_factory=list)
+    metadataHints: PyqMetadataHints = Field(default_factory=PyqMetadataHints)
+    questions: List[PyqExtractedQuestionItem] = Field(default_factory=list)
+
+
+class PyqPatternSyllabusChapterInput(BaseModel):
+    id: str
+    title: str
+    topics: List[str] = Field(default_factory=list)
+
+
+class PyqPatternSyllabusSubjectInput(BaseModel):
+    id: str
+    name: str
+    chapters: List[PyqPatternSyllabusChapterInput] = Field(default_factory=list)
+
+
+class PyqPatternQuestionInput(BaseModel):
+    id: str = Field(..., min_length=1, max_length=120)
+    text: str = Field(..., min_length=5, max_length=3000)
+    examYear: Optional[int] = None
+    marks: Optional[int] = None
+
+
+class PyqPatternAnalyzeRequest(BaseModel):
+    questions: List[PyqPatternQuestionInput] = Field(..., min_length=1, max_length=200)
+    subjectHint: Optional[str] = Field(None, max_length=128)
+    syllabusSubjects: List[PyqPatternSyllabusSubjectInput] = Field(default_factory=list)
+
+
+class PyqAiQuestionEnrichment(BaseModel):
+    questionId: str
+    normalisedText: Optional[str] = None
+    topic: str = Field(..., min_length=1, max_length=120)
+    suggestedChapterId: Optional[str] = None
+    suggestedChapterTitle: Optional[str] = None
+    questionType: PyqQuestionTypeLiteral = "Other"
+    commandWord: Optional[str] = None
+    conceptTag: Optional[str] = Field(None, max_length=120)
+    topicConfidence: PyqConfidenceLiteral = "medium"
+
+
+class PyqAiSimilarityGroup(BaseModel):
+    groupId: str
+    conceptLabel: str = Field(..., min_length=2, max_length=160)
+    matchKind: Literal["exact", "paraphrase", "shared_concept"]
+    rationale: str = Field(..., min_length=3, max_length=500)
+    questionIds: List[str] = Field(..., min_length=2)
+    confidence: PyqConfidenceLiteral = "medium"
+
+
+class PyqPatternAnalyzeResponse(BaseModel):
+    enrichments: List[PyqAiQuestionEnrichment] = Field(default_factory=list)
+    similarityGroups: List[PyqAiSimilarityGroup] = Field(default_factory=list)
+    aiModel: Optional[str] = None
+
+

@@ -11,10 +11,24 @@ import {
   ExternalLink,
   CheckCircle2,
   BookmarkCheck,
+  BookMarked,
+  Timer,
+  Sparkles,
+  Layers,
 } from 'lucide-react';
 import { ExamFeatureId } from './ExamCollapsedRail';
 import { examService, bookmarksService, progressService } from '@/services';
-import { Formula, Question, RevisionNote, Bookmark, DifficultyLevel } from '@/types';
+import {
+  Formula,
+  Question,
+  RevisionNote,
+  Bookmark,
+  DifficultyLevel,
+  SyllabusSubject,
+  ExamQuiz,
+} from '@/types';
+import { calculateOverallSyllabusProgress } from '@/modes/exam/syllabus/progressUtils';
+import { getPomodoroState } from '@/modes/exam/timer/pomodoroEngine';
 
 interface FloatingExamCardProps {
   feature: ExamFeatureId;
@@ -32,6 +46,9 @@ export const FloatingExamCard: React.FC<FloatingExamCardProps> = ({
   const [notes, setNotes] = useState<RevisionNote[]>([]);
   const [frequentTopics, setFrequentTopics] = useState<Array<{ topic: string; subject: string; count: number; weight: number }>>([]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [syllabusSubjects, setSyllabusSubjects] = useState<SyllabusSubject[]>([]);
+  const [quizzes, setQuizzes] = useState<ExamQuiz[]>([]);
+  const [pomodoroLabel, setPomodoroLabel] = useState<string>('Idle (25 / 5)');
   const [solvedCount, setSolvedCount] = useState<number>(0);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -41,6 +58,17 @@ export const FloatingExamCard: React.FC<FloatingExamCardProps> = ({
     examService.getPYQs().then((q) => setPyqs(q)).catch(() => {});
     examService.getFormulas().then((f) => setFormulas(f)).catch(() => {});
     examService.getRevisionNotes().then((n) => setNotes(n)).catch(() => {});
+    examService.getSyllabus().then((s) => setSyllabusSubjects(s)).catch(() => {});
+    examService.getQuizzes().then((qz) => setQuizzes(qz)).catch(() => {});
+    getPomodoroState()
+      .then((ps) => {
+        setPomodoroLabel(
+          ps.status === 'running'
+            ? `Running (${ps.phase}) • ${ps.focusTitle || ps.subjectName || 'Focus'}`
+            : `${ps.status === 'paused' ? 'Paused' : 'Ready'} (${ps.focusMinutes}/${ps.breakMinutes}m)`
+        );
+      })
+      .catch(() => {});
     examService.getFrequentlyAskedTopics().then((t) => setFrequentTopics(t)).catch(() => {});
     bookmarksService.list().then((b) => {
       setBookmarks(b.filter((bm) => bm.contentType === 'formula' || bm.contentType === 'note' || bm.tags?.includes('exam')));
@@ -93,7 +121,11 @@ export const FloatingExamCard: React.FC<FloatingExamCardProps> = ({
       {/* 1. Header */}
       <div className="anvil-card-header">
         <div className="anvil-badge-coral">
+          {feature === 'syllabus' && <BookMarked style={{ width: 12, height: 12 }} />}
+          {feature === 'timer' && <Timer style={{ width: 12, height: 12 }} />}
+          {feature === 'quizzes' && <Sparkles style={{ width: 12, height: 12 }} />}
           {feature === 'pyqs' && <FileText style={{ width: 12, height: 12 }} />}
+          {feature === 'patterns' && <Layers style={{ width: 12, height: 12 }} />}
           {feature === 'formulas' && <Sigma style={{ width: 12, height: 12 }} />}
           {feature === 'revision' && <ScrollText style={{ width: 12, height: 12 }} />}
           {feature === 'search' && <Search style={{ width: 12, height: 12 }} />}
@@ -101,9 +133,13 @@ export const FloatingExamCard: React.FC<FloatingExamCardProps> = ({
           {feature === 'progress' && <PieChart style={{ width: 12, height: 12 }} />}
           {feature === 'bookmarks' && <BookmarkIcon style={{ width: 12, height: 12 }} />}
           <span>
-            {feature === 'pyqs' && 'Previous Year Questions'}
+            {feature === 'syllabus' && 'Syllabus Tracker'}
+            {feature === 'timer' && 'Pomodoro Timer'}
+            {feature === 'quizzes' && 'Practice Quizzes'}
+            {feature === 'pyqs' && 'Question Bank & PYQs'}
+            {feature === 'patterns' && 'PYQ Pattern Explorer'}
             {feature === 'formulas' && 'Formula Repository'}
-            {feature === 'revision' && 'Quick Revision Notes'}
+            {feature === 'revision' && 'Revision Notes'}
             {feature === 'search' && 'Exam Search'}
             {feature === 'frequent' && 'Frequently Asked Topics'}
             {feature === 'progress' && 'Progress Chart'}
@@ -122,6 +158,67 @@ export const FloatingExamCard: React.FC<FloatingExamCardProps> = ({
       </div>
 
       {/* 2. Feature Specific Body */}
+
+      {/* SYLLABUS SUMMARY */}
+      {feature === 'syllabus' && (() => {
+        const prog = calculateOverallSyllabusProgress(syllabusSubjects);
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#D4D4D8' }}>
+              <span>{syllabusSubjects.length} subjects</span>
+              <span style={{ color: 'var(--anvil-accent)', fontWeight: 700 }}>{prog.percentage}% ({prog.completed}/{prog.total})</span>
+            </div>
+            {syllabusSubjects.length === 0 ? (
+              <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '18px 0', border: '1px solid #242424', borderRadius: 10 }}>
+                No syllabus subjects added yet. Open dashboard to add or import.
+              </div>
+            ) : (
+              syllabusSubjects.slice(0, 4).map((s) => (
+                <div key={s.id} style={{ padding: '8px 10px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 8 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: '#F5F5F5' }}>{s.name}</div>
+                  <div style={{ fontSize: 10, color: '#737373' }}>{s.chapters.length} chapters</div>
+                </div>
+              ))
+            )}
+          </div>
+        );
+      })()}
+
+      {/* POMODORO SUMMARY */}
+      {feature === 'timer' && (
+        <div style={{ padding: '14px 12px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 10, textAlign: 'center' }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#F5F5F5', marginBottom: 4 }}>{pomodoroLabel}</div>
+          <div style={{ fontSize: 10, color: '#A7A7A7' }}>Open Exam Dashboard to start, pause, or switch presets.</div>
+        </div>
+      )}
+
+      {/* QUIZZES SUMMARY */}
+      {feature === 'quizzes' && (
+        <div>
+          {quizzes.length === 0 ? (
+            <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '20px 0', border: '1px solid #242424', borderRadius: 10 }}>
+              No saved quizzes yet. Select webpage text → Generate Quiz.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
+              {quizzes.slice(0, 5).map((qz) => (
+                <div key={qz.id} style={{ padding: '8px 10px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 8 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: '#F5F5F5' }}>{qz.title}</div>
+                  <div style={{ fontSize: 10, color: '#A7A7A7' }}>{qz.questions.length} questions • {qz.difficulty}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* PYQ PATTERN EXPLORER SUMMARY */}
+      {feature === 'patterns' && (
+        <div style={{ padding: '14px 12px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 10, textAlign: 'center' }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#F5F5F5', marginBottom: 4 }}>Multi-PDF PYQ Pattern Explorer</div>
+          <div style={{ fontSize: 10, color: '#A7A7A7' }}>Open Exam Dashboard to upload multiple exam PDFs and inspect topic, marks & year trends.</div>
+        </div>
+      )}
 
       {/* FEATURE 1: PYQS */}
       {feature === 'pyqs' && (

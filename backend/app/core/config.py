@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     AI_PROVIDER: str = "gemini"
     AI_MODEL: str = "gemini-3.6-flash"
 
+    # Private File Storage Configuration (PDF binaries stay in file/object storage, never DB blobs)
+    STORAGE_BACKEND: str = "local"
+    LOCAL_STORAGE_DIR: str = "./storage/exam_studio"
+    MAX_STUDIO_PDF_MB: int = 25
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, v: Union[str, List[str]]) -> List[str]:
