@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.db.models import Bookmark, Formula, Question, RevisionNote, User
-from app.dependencies.auth import get_optional_user
+from app.dependencies.auth import get_current_user, get_optional_user
 from app.schemas.bookmarks import BookmarkResponse
 from app.schemas.exam import (
     QuestionCreate,
@@ -101,7 +101,7 @@ def list_my_pyqs(
     difficulty: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve student-created PYQs (My PYQs) only."""
     return list_pyqs(
@@ -117,9 +117,13 @@ def list_my_pyqs(
 
 
 @router.get("/pyqs/{id}", response_model=QuestionResponse)
-def get_pyq(id: str, db: Session = Depends(get_db)):
+def get_pyq(
+    id: str,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
     q = db.query(Question).filter(Question.id == id, Question.mode == "exam").first()
-    if not q:
+    if not q or (q.user_id is not None and (not current_user or q.user_id != current_user.id)):
         raise HTTPException(status_code=404, detail="Question not found")
     return q
 
@@ -128,11 +132,11 @@ def get_pyq(id: str, db: Session = Depends(get_db)):
 def create_pyq(
     pyq_in: QuestionCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
-    """Add a new Exam Mode question / PYQ (assigned to student if logged in)."""
+    """Add a new Exam Mode question / PYQ."""
     pyq = Question(
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
         title=pyq_in.title,
         prompt=pyq_in.prompt,
         description=pyq_in.description,
@@ -229,7 +233,7 @@ def list_my_formulas(
     topic: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve student-created formulas (My Formulas) only."""
     return list_formulas(
@@ -246,11 +250,11 @@ def list_my_formulas(
 def create_formula(
     f_in: FormulaCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
-    """Add a formula to the Exam Mode repository (assigned to student if logged in)."""
+    """Add a formula to the Exam Mode repository."""
     formula = Formula(
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
         name=f_in.name,
         subject=f_in.subject,
         topic=f_in.topic,
@@ -275,14 +279,10 @@ def list_revision_notes(
     subject: Optional[str] = Query(None),
     topic: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve high-yield revision notes. Strictly student-owned."""
-    query = db.query(RevisionNote)
-    if current_user:
-        query = query.filter(RevisionNote.user_id == current_user.id)
-    else:
-        query = query.filter(RevisionNote.user_id.is_(None))
+    query = db.query(RevisionNote).filter(RevisionNote.user_id == current_user.id)
 
     if subject and subject.lower() != "all":
         query = query.filter(RevisionNote.subject.ilike(subject.strip()))
@@ -296,11 +296,11 @@ def list_revision_notes(
 def create_revision_note(
     note_in: RevisionNoteCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Add a revision note for exam preparation (strictly student-owned)."""
     rev = RevisionNote(
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
         title=note_in.title,
         subject=note_in.subject,
         topic=note_in.topic,
@@ -366,12 +366,10 @@ def list_topics(
 @router.get("/bookmarks", response_model=List[BookmarkResponse])
 def list_exam_bookmarks(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve only bookmarked items belonging strictly to Exam Mode."""
-    query = db.query(Bookmark)
-    if current_user:
-        query = query.filter(Bookmark.user_id == current_user.id)
+    query = db.query(Bookmark).filter(Bookmark.user_id == current_user.id)
 
     # Subqueries for actual exam items
     exam_q_ids = [r[0] for r in db.query(Question.id).filter(Question.mode == "exam").all()]

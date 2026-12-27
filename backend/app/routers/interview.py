@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.database import get_db
 from app.db.models import Bookmark, InterviewSession, ProgressEntry, Question, ResumeAnalysis, User
-from app.dependencies.auth import get_optional_user
+from app.dependencies.auth import get_current_user
 from app.schemas.bookmarks import BookmarkResponse
 from app.schemas.exam import QuestionCreate, QuestionResponse
 from app.schemas.interview import (
@@ -50,7 +50,7 @@ async def extract_text_from_upload(file: UploadFile) -> str:
 async def generate_questions_from_input(
     body: QuestionGenerateRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Generate structured technical interview questions from screen capture image or document text.
     Zero mock data: returns clean HTTP 503 if AI is not configured.
@@ -96,7 +96,7 @@ async def generate_questions_from_file_upload(
     difficulty: str = Form("medium"),
     count: int = Form(3),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Upload an image (screen capture) or document (notes/resume/syllabus) to generate interview questions."""
     content_type = file.content_type or ""
@@ -159,7 +159,7 @@ def get_interview_questions(
 def create_interview_question(
     q_in: QuestionCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Add a custom question to Interview Mode."""
     q = Question(
@@ -189,7 +189,7 @@ def update_interview_question(
     id: str,
     q_in: QuestionCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Update an interview question."""
     q = db.query(Question).filter(Question.id == id, Question.mode == "interview").first()
@@ -216,7 +216,7 @@ def update_interview_question(
 def delete_interview_question(
     id: str,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Delete an interview question."""
     q = db.query(Question).filter(Question.id == id, Question.mode == "interview").first()
@@ -270,7 +270,7 @@ def get_rounds_compat(db: Session = Depends(get_db)):
 async def start_interview_session(
     body: SessionStartRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Start an interactive practice session based strictly on actual questions in the database.
     Zero mock questions: if questions are not found, returns an actionable 400 error.
@@ -365,18 +365,23 @@ async def start_interview_session(
 @router.get("/sessions", response_model=List[InterviewSessionResponse])
 def list_session_history(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """List interview session history."""
-    query = db.query(InterviewSession)
-    if current_user:
-        query = query.filter(InterviewSession.user_id == current_user.id)
+    query = db.query(InterviewSession).filter(InterviewSession.user_id == current_user.id)
     return query.order_by(InterviewSession.start_time.desc()).all()
 
 
 @router.get("/sessions/{id}", response_model=InterviewSessionResponse)
-def get_session(id: str, db: Session = Depends(get_db)):
-    session = db.query(InterviewSession).filter(InterviewSession.id == id).first()
+def get_session(
+    id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    session = db.query(InterviewSession).filter(
+        InterviewSession.id == id,
+        InterviewSession.user_id == current_user.id,
+    ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Interview session not found")
     return session
@@ -387,11 +392,15 @@ async def submit_session_answer(
     id: str,
     body: AnswerSubmitRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Submit an answer to a question in the session.
     If AI is configured, provides real evaluation; otherwise records answer cleanly without fake scores.
     """
-    session = db.query(InterviewSession).filter(InterviewSession.id == id).first()
+    session = db.query(InterviewSession).filter(
+        InterviewSession.id == id,
+        InterviewSession.user_id == current_user.id,
+    ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
@@ -450,7 +459,7 @@ def to_utc(dt: Optional[datetime]) -> Optional[datetime]:
 def finish_interview_session(
     id: str,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Finish the session and compute cumulative score from actual evaluations."""
     session = db.query(InterviewSession).filter(InterviewSession.id == id).first()
@@ -511,9 +520,16 @@ def finish_interview_session(
 
 
 @router.delete("/sessions/{id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_session(id: str, db: Session = Depends(get_db)):
+def delete_session(
+    id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """Delete an interview session."""
-    session = db.query(InterviewSession).filter(InterviewSession.id == id).first()
+    session = db.query(InterviewSession).filter(
+        InterviewSession.id == id,
+        InterviewSession.user_id == current_user.id,
+    ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     db.delete(session)
@@ -529,7 +545,7 @@ def delete_session(id: str, db: Session = Depends(get_db)):
 async def analyze_resume_text(
     body: ResumeAnalyzeRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Analyze candidate resume text using external LLM. Returns 503 if AI not configured."""
     if not settings.AI_API_KEY or not settings.AI_API_KEY.strip():
@@ -567,7 +583,7 @@ async def upload_and_analyze_resume(
     file: UploadFile = File(...),
     targetRole: Optional[str] = Form(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Upload resume document (PDF, TXT, DOCX), extract text on server, and perform real AI analysis."""
     extracted_text = await extract_text_from_upload(file)
@@ -582,24 +598,20 @@ async def upload_and_analyze_resume(
 @router.get("/resume/latest", response_model=Optional[ResumeAnalysisResponse])
 def get_latest_resume_analysis(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve the most recent resume analysis."""
-    query = db.query(ResumeAnalysis)
-    if current_user:
-        query = query.filter(ResumeAnalysis.user_id == current_user.id)
+    query = db.query(ResumeAnalysis).filter(ResumeAnalysis.user_id == current_user.id)
     return query.order_by(ResumeAnalysis.uploaded_at.desc()).first()
 
 
 @router.get("/resume/history", response_model=List[ResumeAnalysisResponse])
 def get_resume_history(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve past resume analyses."""
-    query = db.query(ResumeAnalysis)
-    if current_user:
-        query = query.filter(ResumeAnalysis.user_id == current_user.id)
+    query = db.query(ResumeAnalysis).filter(ResumeAnalysis.user_id == current_user.id)
     return query.order_by(ResumeAnalysis.uploaded_at.desc()).all()
 
 
@@ -610,14 +622,12 @@ def get_resume_history(
 @router.get("/stats", response_model=InterviewStatsResponse)
 def get_interview_stats(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Calculate actual improvement statistics strictly from database sessions and questions.
     Zero fake statistics: returns factual counts and averages based on real records.
     """
-    s_query = db.query(InterviewSession)
-    if current_user:
-        s_query = s_query.filter(InterviewSession.user_id == current_user.id)
+    s_query = db.query(InterviewSession).filter(InterviewSession.user_id == current_user.id)
 
     sessions = s_query.order_by(InterviewSession.start_time.desc()).all()
 
@@ -679,12 +689,10 @@ def get_interview_stats(
 @router.get("/bookmarks", response_model=List[BookmarkResponse])
 def list_interview_bookmarks(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve only bookmarked items strictly belonging to Interview Mode."""
-    query = db.query(Bookmark)
-    if current_user:
-        query = query.filter(Bookmark.user_id == current_user.id)
+    query = db.query(Bookmark).filter(Bookmark.user_id == current_user.id)
 
     # Subquery for actual interview question IDs
     interview_q_ids = [r[0] for r in db.query(Question.id).filter(Question.mode == "interview").all()]

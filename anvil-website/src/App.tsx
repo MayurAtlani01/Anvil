@@ -10,6 +10,7 @@ import { SearchModal } from './components/SearchModal';
 import { LoginPage } from './features/auth/pages/LoginPage';
 import { RegisterPage } from './features/auth/pages/RegisterPage';
 import { ForgotPasswordPage } from './features/auth/pages/ForgotPasswordPage';
+import { AccountPage } from './features/auth/pages/AccountPage';
 
 export const App: React.FC = () => {
   const [currentPath, setCurrentPath] = useState<string>(() =>
@@ -74,6 +75,10 @@ export const App: React.FC = () => {
 
   if (normalizedPath === '/forgot-password') {
     return <ForgotPasswordPage onNavigate={navigate} />;
+  }
+
+  if (normalizedPath === '/account') {
+    return <AccountPage onNavigate={navigate} />;
   }
 
   return (

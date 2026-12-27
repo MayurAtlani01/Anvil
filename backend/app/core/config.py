@@ -17,12 +17,22 @@ class Settings(BaseSettings):
     DEBUG: bool = True
 
     # Database
-    DATABASE_URL: str = "postgresql+psycopg://postgres:postgres@localhost:5432/anvil_db"
+    DATABASE_URL: str = "sqlite:///./anvil.db"
+    DIRECT_DATABASE_URL: str = ""
 
     # Security & JWT
-    SECRET_KEY: str = "anvil-insecure-secret-key-for-development-only-change-in-prod"
+    SECRET_KEY: str = ""
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 hours
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    AUTH_CODE_EXPIRE_MINUTES: int = 5
+
+    # OAuth Providers (optional; if unset, OAuth endpoints report unconfigured)
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GITHUB_CLIENT_ID: str = ""
+    GITHUB_CLIENT_SECRET: str = ""
+    FRONTEND_URL: str = "http://localhost:3000"
 
     # CORS
     CORS_ORIGINS: Union[str, List[str]] = [

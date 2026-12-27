@@ -8,6 +8,8 @@ import {
   validateRegistration,
   ValidationErrors,
   getAuthSource,
+  registerUser,
+  getOAuthUrl,
 } from '../services/authService';
 import '../auth.css';
 
@@ -26,7 +28,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
 
   const sourceSuffix = getAuthSource() === 'extension' ? '?source=extension' : '';
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
 
@@ -42,15 +44,24 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
     if (Object.keys(nextErrors).length > 0) return;
 
     setIsSubmitting(true);
-    setNotice(
-      'Registration form validated. ANVIL ID account creation will connect to the backend in the next phase.'
-    );
-    setIsSubmitting(false);
+    try {
+      const user = await registerUser(fullName, email, password);
+      setNotice(`ANVIL ID ${user.anvilId} created! Redirecting to Log In...`);
+      setTimeout(() => onNavigate(`/login${sourceSuffix}`), 800);
+    } catch (err: any) {
+      setNotice(err?.message || 'Registration failed. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleSocialClick = (provider: 'google' | 'github') => {
-    const label = provider === 'google' ? 'Google' : 'GitHub';
-    setNotice(`${label} OAuth integration will be enabled in the backend authentication phase.`);
+  const handleSocialClick = async (provider: 'google' | 'github') => {
+    try {
+      const { url } = await getOAuthUrl(provider);
+      window.location.href = url;
+    } catch (err: any) {
+      setNotice(err?.message || `${provider} OAuth is not configured.`);
+    }
   };
 
   return (

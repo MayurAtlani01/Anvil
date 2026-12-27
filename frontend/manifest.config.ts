@@ -28,7 +28,14 @@ const manifest = defineManifest({
       run_at: 'document_start',
     },
   ],
-  permissions: ['storage', 'activeTab', 'scripting', 'sidePanel', 'contextMenus', 'tabs'],
+  permissions: ['storage', 'activeTab', 'scripting', 'sidePanel', 'contextMenus', 'tabs', 'identity'],
+  externally_connectable: {
+    matches: [
+      'https://anvil-nine-taupe.vercel.app/*',
+      'http://localhost:3000/*',
+      'http://127.0.0.1:3000/*',
+    ],
+  },
   host_permissions: ['http://*/*', 'https://*/*'],
   icons: {
     '16': 'icons/16.png',

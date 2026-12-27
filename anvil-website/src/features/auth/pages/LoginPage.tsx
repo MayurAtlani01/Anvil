@@ -8,6 +8,9 @@ import {
   validateLogin,
   ValidationErrors,
   getAuthSource,
+  loginUser,
+  authorizeExtension,
+  getOAuthUrl,
 } from '../services/authService';
 import '../auth.css';
 
@@ -26,7 +29,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
   const isExtensionSource = getAuthSource() === 'extension';
   const sourceSuffix = isExtensionSource ? '?source=extension' : '';
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
 
@@ -37,17 +40,42 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
     if (Object.keys(nextErrors).length > 0) return;
 
     setIsSubmitting(true);
-    setNotice(
-      isExtensionSource
-        ? 'Credentials validated. Secure Chrome extension PKCE handoff will be connected in the next phase.'
-        : 'Credentials validated. ANVIL ID backend authentication will be connected in the next phase.'
-    );
-    setIsSubmitting(false);
+    try {
+      const { user } = await loginUser(email, password);
+      const params = new URLSearchParams(window.location.search);
+      const redirectUri = params.get('redirect_uri');
+      const codeChallenge = params.get('code_challenge');
+      const state = params.get('state');
+      const clientId = params.get('client_id') || 'anvil-chrome-extension';
+
+      if (isExtensionSource && redirectUri && codeChallenge && state) {
+        const auth = await authorizeExtension({
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          code_challenge: codeChallenge,
+          state,
+        });
+        const sep = redirectUri.includes('?') ? '&' : '?';
+        window.location.href = `${redirectUri}${sep}code=${encodeURIComponent(auth.code)}&state=${encodeURIComponent(auth.state)}`;
+        return;
+      }
+
+      setNotice(`Signed in as ${user.anvilId}. Redirecting to your ANVIL ID...`);
+      setTimeout(() => onNavigate('/account'), 500);
+    } catch (err: any) {
+      setNotice(err?.message || 'Login failed. Please check your credentials.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleSocialClick = (provider: 'google' | 'github') => {
-    const label = provider === 'google' ? 'Google' : 'GitHub';
-    setNotice(`${label} OAuth integration will be enabled in the backend authentication phase.`);
+  const handleSocialClick = async (provider: 'google' | 'github') => {
+    try {
+      const { url } = await getOAuthUrl(provider);
+      window.location.href = url;
+    } catch (err: any) {
+      setNotice(err?.message || `${provider} OAuth is not configured.`);
+    }
   };
 
   return (

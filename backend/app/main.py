@@ -16,6 +16,7 @@ from app.routers import (
     interview,
     progress,
     ai,
+    sync,
 )
 
 logger = logging.getLogger("anvil")
@@ -45,10 +46,11 @@ app = FastAPI(
     openapi_url="/openapi.json",
 )
 
-# CORS configuration
+# CORS configuration (explicit allowlist + Chrome extension origins)
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r".*",
+    allow_origins=settings.CORS_ORIGINS,
+    allow_origin_regex=r"^chrome-extension://[a-p]{32}$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -66,3 +68,4 @@ app.include_router(exam.router)
 app.include_router(interview.router)
 app.include_router(progress.router)
 app.include_router(ai.router)
+app.include_router(sync.router)

@@ -35,10 +35,14 @@ def test_unconfigured_ai_returns_clean_503_and_no_mock_data(client):
     assert res_fc.status_code == 503
     assert "AI service is not configured" in res_fc.json()["detail"]
 
-    # 5. Resume analysis
-    res_res = client.post(
-        "/api/interview/resume/analyze",
-        json={"fileName": "resume.pdf", "fileContent": "Sample text"},
+    # 5. Interview answer evaluation (stateless AI endpoint)
+    res_eval = client.post(
+        "/api/interview/evaluate",
+        json={
+            "questionTitle": "LRU Cache",
+            "questionPrompt": "Design an O(1) LRU cache.",
+            "answerText": "Use a hash map plus doubly linked list.",
+        },
     )
-    assert res_res.status_code == 503
-    assert "AI Service is not configured" in res_res.json()["detail"]
+    assert res_eval.status_code == 503
+    assert "AI service is not configured" in res_eval.json()["detail"]
