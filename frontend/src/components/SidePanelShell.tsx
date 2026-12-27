@@ -51,6 +51,7 @@ import { Modal } from './Modal';
 import { Progress } from './Progress';
 import { AuthModal } from './AuthModal';
 import { storage } from '@/services/storage/storage';
+import { openAnvilAuthPortal } from '@/services/authPortal';
 import { APIConfig } from '@/services/api/aiService';
 import { notesService, examService, interviewService, bookmarksService, flashcardsService } from '@/services';
 import { Note, Question, Formula, RevisionNote, Bookmark, Flashcard, InterviewSession, ResumeAnalysis, Mode, DifficultyLevel } from '@/types';
@@ -673,20 +674,24 @@ export const SidePanelShell: React.FC = () => {
             {/* Account / Profile Button */}
             <button
               type="button"
-              onClick={() => setShowAuthModal(true)}
-              title={isAuthenticated ? `Account: ${user?.full_name || user?.email}` : 'Sign In / Create Account'}
+              onClick={async () => {
+                const res = await openAnvilAuthPortal('/login');
+                if (!res.ok) {
+                  addToast({
+                    type: 'error',
+                    message: res.error || 'Could not open ANVIL ID login page.',
+                  });
+                }
+              }}
+              title="Sign In with ANVIL ID"
               className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer border ${
-                isAuthenticated
-                  ? isDark
-                    ? 'border-[#292C30] bg-[#17191C] text-[#F5F5F4] hover:border-[#FF6845]'
-                    : 'border-[#E5E7EB] bg-[#FFFFFF] text-[#111827] hover:border-[#FF6845]'
-                  : 'border-[#FF6845] bg-[#FF684518] text-[#FF6845] hover:bg-[#FF684528]'
+                isDark
+                  ? 'border-[#292C30] bg-[#17191C] text-[#F5F5F4] hover:border-[#FF6845]'
+                  : 'border-[#E5E7EB] bg-[#FFFFFF] text-[#111827] hover:border-[#FF6845]'
               }`}
             >
               <User className="w-3 h-3" />
-              <span className="max-w-[75px] truncate">
-                {isAuthenticated ? (user?.full_name?.split(' ')[0] || user?.email?.split('@')[0] || 'Account') : 'Sign In'}
-              </span>
+              <span className="max-w-[75px] truncate">Sign In</span>
             </button>
 
             <button

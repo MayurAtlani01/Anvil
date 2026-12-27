@@ -4,9 +4,10 @@ import { Search, Menu, X, ArrowRight } from 'lucide-react';
 interface NavbarProps {
   onGetAnvil: () => void;
   onOpenSearch: () => void;
+  onLogin?: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch }) => {
+export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch, onLogin }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -87,6 +88,16 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch }) => {
           >
             <Search className="w-4 h-4" />
           </button>
+
+          {onLogin && (
+            <button
+              type="button"
+              onClick={onLogin}
+              className="px-4 py-2 rounded-full text-sm font-medium text-[#F5F5F5] hover:text-[#FF6B5A] bg-[#1D1D1D] hover:bg-[#222222] border border-[#2A2A2A] transition-colors cursor-pointer"
+            >
+              Log In
+            </button>
+          )}
 
           <button
             type="button"
@@ -193,6 +204,18 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch }) => {
               <Search className="w-4 h-4" />
               <span>Search features (Ctrl+K)</span>
             </button>
+            {onLogin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onLogin();
+                }}
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#1D1D1D] hover:bg-[#252525] text-[#F5F5F5] text-sm font-medium flex items-center justify-center border border-[#2A2A2A] transition cursor-pointer"
+              >
+                Log In to ANVIL ID
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
