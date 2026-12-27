@@ -46,4 +46,11 @@ wheels/
 
 # OS
 .DS_Store
-Thumbs.db
+Thumbs.db
+
+# Local SQLite databases
+backend/*.db
+backend/**/*.db
+
+# Runtime generated storage
+backend/storage/

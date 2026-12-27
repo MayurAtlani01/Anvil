@@ -6,13 +6,18 @@ import type {
   PyqPatternAnalyzeResponse,
   ResourceType,
   StudioAnalytics,
+  StudioAuthSession,
   StudioCapabilities,
   StudioResource,
   StudioSubject,
+  StudioUserInfo,
 } from '@/types/studio';
 
 const WORKSPACE_STORAGE_KEY = 'anvil_web_workspace_id';
 const API_URL_STORAGE_KEY = 'anvil_web_api_url';
+const AUTH_ACCESS_KEY = 'anvil_web_access_token';
+const AUTH_REFRESH_KEY = 'anvil_web_refresh_token';
+const AUTH_CSRF_KEY = 'anvil_web_csrf_token';
 
 export function getApiBaseUrl(): string {
   const override =
@@ -33,36 +38,87 @@ export function setCustomApiBaseUrl(url: string): void {
 
 export function getWorkspaceId(): string {
   if (typeof window === 'undefined') return 'ws_anvil_local_01';
-  let id = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
-  if (!id || !/^[a-zA-Z0-9_-]{8,80}$/.test(id)) {
-    const rand =
-      typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-        : Math.random().toString(36).slice(2, 14);
-    id = `ws_${rand}`;
-    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, id);
-  }
-  return id;
+  const id = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+  return id && /^[a-zA-Z0-9_-]{8,80}$/.test(id) ? id : '';
 }
 
 export function setWorkspaceId(newId: string): void {
   if (typeof window === 'undefined') return;
   const clean = newId.trim();
+  if (!clean) {
+    window.localStorage.removeItem(WORKSPACE_STORAGE_KEY);
+    return;
+  }
   if (!/^[a-zA-Z0-9_-]{8,80}$/.test(clean)) {
     throw new Error('Workspace ID must be 8-80 alphanumeric, underscore, or hyphen characters.');
   }
   window.localStorage.setItem(WORKSPACE_STORAGE_KEY, clean);
 }
 
+export function getStoredAccessToken(): string | null {
+  return typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_ACCESS_KEY) : null;
+}
+
+export function storeAuthSession(session: StudioAuthSession): void {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(AUTH_ACCESS_KEY, session.accessToken);
+  window.localStorage.setItem(AUTH_REFRESH_KEY, session.refreshToken);
+  window.localStorage.setItem(AUTH_CSRF_KEY, session.csrfToken);
+  window.localStorage.setItem(WORKSPACE_STORAGE_KEY, session.workspaceId);
+}
+
+export function clearAuthSession(): void {
+  if (typeof window === 'undefined') return;
+  window.localStorage.removeItem(AUTH_ACCESS_KEY);
+  window.localStorage.removeItem(AUTH_REFRESH_KEY);
+  window.localStorage.removeItem(AUTH_CSRF_KEY);
+}
+
+function makeIdempotencyKey(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${rand}`;
+}
+
+async function tryRefreshSession(): Promise<boolean> {
+  const refresh = typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_REFRESH_KEY) : null;
+  if (!refresh) return false;
+  try {
+    const res = await fetch(`${getApiBaseUrl()}/api/studio/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: refresh }),
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      clearAuthSession();
+      return false;
+    }
+    const data = (await res.json()) as StudioAuthSession;
+    storeAuthSession(data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function requestJson<T>(
   path: string,
   options: RequestInit = {},
-  includeWorkspaceHeader = true
+  includeAuthAndWorkspace = true,
+  allowRetryRefresh = true
 ): Promise<T> {
   const baseUrl = getApiBaseUrl();
   const headers = new Headers(options.headers || {});
-  if (includeWorkspaceHeader) {
-    headers.set('X-Anvil-Workspace-Id', getWorkspaceId());
+  if (includeAuthAndWorkspace) {
+    const ws = getWorkspaceId();
+    if (ws) headers.set('X-Anvil-Workspace-Id', ws);
+    const token = getStoredAccessToken();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    const csrf = typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_CSRF_KEY) : null;
+    if (csrf) headers.set('X-CSRF-Token', csrf);
   }
   if (!(options.body instanceof FormData) && !headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
@@ -73,11 +129,19 @@ async function requestJson<T>(
     res = await fetch(`${baseUrl}${path}`, {
       ...options,
       headers,
+      credentials: 'include',
     });
   } catch {
     throw new Error(
       `Cannot reach ANVIL backend at ${baseUrl}. Ensure FastAPI is running and CORS is enabled.`
     );
+  }
+
+  if (res.status === 401 && includeAuthAndWorkspace && allowRetryRefresh) {
+    const refreshed = await tryRefreshSession();
+    if (refreshed) {
+      return requestJson<T>(path, options, includeAuthAndWorkspace, false);
+    }
   }
 
   if (!res.ok) {
@@ -90,7 +154,7 @@ async function requestJson<T>(
         detail = errBody.detail.map((e: { msg?: string }) => e.msg || '').filter(Boolean).join('; ');
       }
     } catch {
-      // ignore non-json error bodies
+      // ignore
     }
     throw new Error(detail);
   }
@@ -103,6 +167,42 @@ async function requestJson<T>(
 
 export const studioApi = {
   getCapabilities: () => requestJson<StudioCapabilities>('/api/studio/capabilities', {}, false),
+
+  register: async (payload: { email: string; fullName: string; password: string }) => {
+    const session = await requestJson<StudioAuthSession>(
+      '/api/studio/auth/register',
+      { method: 'POST', body: JSON.stringify(payload) },
+      false
+    );
+    storeAuthSession(session);
+    return session;
+  },
+
+  login: async (payload: { email: string; password: string }) => {
+    const session = await requestJson<StudioAuthSession>(
+      '/api/studio/auth/login',
+      { method: 'POST', body: JSON.stringify(payload) },
+      false
+    );
+    storeAuthSession(session);
+    return session;
+  },
+
+  logout: async () => {
+    const refresh = typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_REFRESH_KEY) : null;
+    try {
+      await requestJson<{ status: string }>(
+        '/api/studio/auth/logout',
+        { method: 'POST', body: JSON.stringify({ refreshToken: refresh }) },
+        false
+      );
+    } finally {
+      clearAuthSession();
+    }
+  },
+
+  getMe: () =>
+    requestJson<{ user: StudioUserInfo | null; workspaceId: string }>('/api/studio/auth/me'),
 
   listSubjects: () => requestJson<StudioSubject[]>('/api/studio/subjects'),
 
@@ -181,8 +281,14 @@ export const studioApi = {
     }),
 
   fetchResourceBlobUrl: async (resourceId: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    const ws = getWorkspaceId();
+    if (ws) headers['X-Anvil-Workspace-Id'] = ws;
+    const token = getStoredAccessToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
     const res = await fetch(`${getApiBaseUrl()}/api/studio/resources/${encodeURIComponent(resourceId)}/file`, {
-      headers: { 'X-Anvil-Workspace-Id': getWorkspaceId() },
+      headers,
+      credentials: 'include',
     });
     if (!res.ok) throw new Error('Unable to load stored PDF.');
     const blob = await res.blob();
@@ -202,6 +308,7 @@ export const studioApi = {
   generateExam: (payload: MockExamGenerateRequest) =>
     requestJson<GeneratedExam>('/api/studio/exams/generate', {
       method: 'POST',
+      headers: { 'Idempotency-Key': makeIdempotencyKey('gen') },
       body: JSON.stringify(payload),
     }),
 
@@ -237,11 +344,12 @@ export const studioApi = {
   saveAttemptAnswers: (
     attemptId: string,
     answers: Array<{ questionId: string; typedAnswer?: string; isMarkedForReview: boolean }>,
-    timeSpentSeconds?: number
+    timeSpentSeconds?: number,
+    expectedVersion?: number
   ) =>
     requestJson<ExamAttempt>(`/api/studio/attempts/${encodeURIComponent(attemptId)}/answers`, {
       method: 'PUT',
-      body: JSON.stringify({ answers, timeSpentSeconds }),
+      body: JSON.stringify({ answers, timeSpentSeconds, expectedVersion }),
     }),
 
   submitAttempt: (
@@ -251,6 +359,7 @@ export const studioApi = {
   ) =>
     requestJson<ExamAttempt>(`/api/studio/attempts/${encodeURIComponent(attemptId)}/submit`, {
       method: 'POST',
+      headers: { 'Idempotency-Key': makeIdempotencyKey(`sub_${attemptId}`) },
       body: answers ? JSON.stringify({ answers, timeSpentSeconds }) : undefined,
     }),
 
@@ -267,10 +376,16 @@ export const studioApi = {
   },
 
   fetchAnswerSheetBlobUrl: async (attemptId: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    const ws = getWorkspaceId();
+    if (ws) headers['X-Anvil-Workspace-Id'] = ws;
+    const token = getStoredAccessToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
     const res = await fetch(
       `${getApiBaseUrl()}/api/studio/attempts/${encodeURIComponent(attemptId)}/answer-sheet/file`,
       {
-        headers: { 'X-Anvil-Workspace-Id': getWorkspaceId() },
+        headers,
+        credentials: 'include',
       }
     );
     if (!res.ok) throw new Error('Unable to load uploaded answer sheet PDF.');
@@ -295,6 +410,7 @@ export const studioApi = {
   evaluateAttempt: (attemptId: string) =>
     requestJson<ExamAttempt>(`/api/studio/attempts/${encodeURIComponent(attemptId)}/evaluate`, {
       method: 'POST',
+      headers: { 'Idempotency-Key': makeIdempotencyKey(`eval_${attemptId}`) },
     }),
 
   reviewEvaluation: (
@@ -312,7 +428,6 @@ export const studioApi = {
 
   getAnalytics: () => requestJson<StudioAnalytics>('/api/studio/analytics'),
 
-  // Reuse existing PYQ Pattern Explorer endpoints
   extractPyqPdf: (file: File, sourceDocId?: string, examYear?: number) => {
     const params = new URLSearchParams();
     if (sourceDocId) params.set('source_doc_id', sourceDocId);
@@ -349,6 +464,7 @@ export const studioApi = {
       '/api/exam/pyq-patterns/analyze',
       {
         method: 'POST',
+        headers: { 'Idempotency-Key': makeIdempotencyKey('pyq_analyze') },
         body: JSON.stringify(payload),
       },
       false

@@ -8,7 +8,7 @@ from pypdf import PdfReader, PdfWriter
 from app.core.config import settings
 from app.db.models import GeneratedExam, GeneratedExamQuestion, StudioResource
 from app.schemas.studio import MockExamGenerateRequest, StudioCapabilitiesResponse
-from app.services.ai_service import ai_service
+from app.services.ai_service import _sanitize_untrusted_delimiters, ai_service
 from app.services.pyq_parser import (
     extract_metadata_hints,
     extract_pdf_pages_pypdf,
@@ -101,8 +101,10 @@ def inspect_study_resource_pdf(
 ) -> Dict[str, Any]:
     """Reuse existing pyq_parser for PDF extraction + chapter/metadata detection without inventing data."""
     extracted = extract_pdf_pages_pypdf(raw_bytes, filename)
+    if extracted.get("status") in ("encrypted", "error"):
+        raise ValueError(str(extracted.get("error") or f"Unable to process PDF '{filename}'."))
     pages = extracted.get("pages") or []
-    hints = extracted.get("metadataHints") or extract_metadata_hints(filename, pages)
+    hints = extracted.get("metadataHints") or {}
     warnings: List[str] = []
     if extracted.get("error"):
         warnings.append(str(extracted["error"]))
@@ -202,7 +204,8 @@ async def generate_mock_exam_with_ai(
     req: MockExamGenerateRequest,
     resources: List[StudioResource],
     subject_name: Optional[str],
-) -> Dict[str, Any]:
+    return_usage: bool = False,
+) -> Any:
     """Generate a source-grounded mock paper whose marks total strictly equals req.totalMarks."""
     ai_service._ensure_configured()
 
@@ -270,7 +273,7 @@ async def generate_mock_exam_with_ai(
         f"Allowed Question Types: {', '.join(req.questionTypes)}\n"
         f"Focus Topics: {', '.join(req.focusTopics) if req.focusTopics else 'Balanced across available syllabus/chapters'}\n"
         f"Include PYQ-style framing: {req.includePyqInspired}\n\n"
-        f"<STUDY_RESOURCES>\n{''.join(resource_context_blocks) or 'No PDFs attached; base questions on subject & focus topics cleanly.'}\n</STUDY_RESOURCES>\n\n"
+        f"<STUDY_RESOURCES>\n{_sanitize_untrusted_delimiters(''.join(resource_context_blocks)) or 'No PDFs attached; base questions on subject & focus topics cleanly.'}\n</STUDY_RESOURCES>\n\n"
         "Respond ONLY with raw JSON matching this exact structure:\n"
         "{\n"
         '  "title": "Descriptive mock exam title",\n'
@@ -370,13 +373,16 @@ async def generate_mock_exam_with_ai(
         section_pattern=section_specs,
     )
 
-    return {
+    result_payload = {
         "title": str(parsed.get("title") or req.title or f"{subject_name or 'Mock'} Examination").strip()[:255],
         "totalMarks": sum(q["marks"] for q in cleaned_questions),
         "questionCount": len(cleaned_questions),
         "markingSchemeNote": str(parsed.get("markingSchemeNote") or "").strip() or None,
         "questions": cleaned_questions,
     }
+    if return_usage:
+        return result_payload, dict(ai_service.last_usage)
+    return result_payload
 
 
 def _match_question_by_label(
@@ -709,13 +715,14 @@ async def evaluate_question_answer_with_ai(
         "Output ONLY valid raw JSON."
     )
 
+    safe_answer = _sanitize_untrusted_delimiters(answer_text.strip()[:12000])
     prompt = (
         f"Question ({question.marks} marks, type={question.question_type}, topic={question.topic or 'General'}):\n"
         f"{question.question_text}\n\n"
         f"Expected Rubric Concepts:\n{rubric_text}\n\n"
         f"Reference Outline:\n{question.model_answer_outline or 'Evaluate against standard academic principles.'}\n\n"
         f"Source Provenance:\n{prov_text}\n\n"
-        f"<UNTRUSTED_STUDENT_ANSWER>\n{answer_text.strip()[:12000]}\n</UNTRUSTED_STUDENT_ANSWER>\n\n"
+        f"<UNTRUSTED_STUDENT_ANSWER>\n{safe_answer}\n</UNTRUSTED_STUDENT_ANSWER>\n\n"
         "Respond ONLY with JSON matching this exact structure:\n"
         "{\n"
         f'  "awardedMarks": 0.0,\n'

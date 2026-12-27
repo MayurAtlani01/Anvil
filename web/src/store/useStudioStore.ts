@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { studioApi } from '@/services/studioApi';
+import { getStoredAccessToken, studioApi } from '@/services/studioApi';
 import type {
   ExamAttempt,
   GeneratedExam,
@@ -8,6 +8,7 @@ import type {
   StudioCapabilities,
   StudioResource,
   StudioSubject,
+  StudioUserInfo,
   StudioWorkflowStep,
 } from '@/types/studio';
 
@@ -15,6 +16,8 @@ interface StudioStoreState {
   activeNav: NavPageId;
   studioStep: StudioWorkflowStep;
   capabilities: StudioCapabilities | null;
+  authUser: StudioUserInfo | null;
+  authRequired: boolean;
   subjects: StudioSubject[];
   resources: StudioResource[];
   exams: GeneratedExam[];
@@ -36,6 +39,9 @@ interface StudioStoreState {
 
   bootstrap: () => Promise<void>;
   refreshAll: () => Promise<void>;
+  loginUser: (email: string, password: string) => Promise<void>;
+  registerUser: (email: string, fullName: string, password: string) => Promise<void>;
+  logoutUser: () => Promise<void>;
   upsertExam: (exam: GeneratedExam) => void;
   upsertAttempt: (attempt: ExamAttempt) => void;
   upsertResource: (resource: StudioResource) => void;
@@ -77,6 +83,8 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   activeNav: initialUrlState.nav,
   studioStep: 'configure',
   capabilities: null,
+  authUser: null,
+  authRequired: false,
   subjects: [],
   resources: [],
   exams: [],
@@ -99,8 +107,19 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   bootstrap: async () => {
     set({ isBootstrapping: true, errorMessage: null });
     try {
-      const [capabilities, subjects, resources, exams, attempts, analytics] = await Promise.all([
-        studioApi.getCapabilities(),
+      const capabilities = await studioApi.getCapabilities();
+      if (!getStoredAccessToken()) {
+        set({
+          capabilities,
+          authUser: null,
+          authRequired: true,
+          isBootstrapping: false,
+        });
+        return;
+      }
+
+      const me = await studioApi.getMe();
+      const [subjects, resources, exams, attempts, analytics] = await Promise.all([
         studioApi.listSubjects(),
         studioApi.listResources(),
         studioApi.listExams(),
@@ -116,6 +135,8 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
 
       set({
         capabilities,
+        authUser: me.user,
+        authRequired: false,
         subjects,
         resources,
         exams,
@@ -125,9 +146,12 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         isBootstrapping: false,
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to connect to ANVIL backend.';
+      const unauth = /authentication required|invalid or expired|credentials/i.test(msg);
       set({
         isBootstrapping: false,
-        errorMessage: err instanceof Error ? err.message : 'Failed to connect to ANVIL backend.',
+        authRequired: unauth,
+        errorMessage: unauth ? null : msg,
       });
     }
   },
@@ -147,6 +171,33 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         errorMessage: err instanceof Error ? err.message : 'Failed to refresh workspace.',
       });
     }
+  },
+
+  loginUser: async (email, password) => {
+    const session = await studioApi.login({ email, password });
+    set({ authUser: session.user, authRequired: false, errorMessage: null });
+    await get().bootstrap();
+  },
+
+  registerUser: async (email, fullName, password) => {
+    const session = await studioApi.register({ email, fullName, password });
+    set({ authUser: session.user, authRequired: false, errorMessage: null });
+    await get().bootstrap();
+  },
+
+  logoutUser: async () => {
+    await studioApi.logout();
+    set({
+      authUser: null,
+      authRequired: true,
+      subjects: [],
+      resources: [],
+      exams: [],
+      attempts: [],
+      analytics: null,
+      activeExamId: null,
+      activeAttemptId: null,
+    });
   },
 
   upsertExam: (exam) =>

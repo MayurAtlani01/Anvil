@@ -1,8 +1,19 @@
-from app.db.models import Formula, InterviewSession, Question, ResumeAnalysis, RevisionNote
+from app.db.models import Formula, InterviewSession, Question, ResumeAnalysis, RevisionNote, StudioUser
 
 
 def test_curated_library_mode_isolation_and_privacy(client, db_session):
     """Curated (user_id=None) items stay mode-isolated and never leak user-owned records."""
+    if not db_session.query(StudioUser).filter(StudioUser.id == "usr_private_1").first():
+        db_session.add(
+            StudioUser(
+                id="usr_private_1",
+                anvil_id="ANV-MODEPRIV001",
+                email="usr_private_1_modes@example.com",
+                full_name="Private Mode User",
+                password_hash="scrypt$test",
+            )
+        )
+        db_session.flush()
     lib_exam_q = Question(
         user_id=None,
         title="Solve Recurrence Relation via Master Theorem",
@@ -119,6 +130,17 @@ def test_curated_library_mode_isolation_and_privacy(client, db_session):
 
 def test_user_scoped_exam_and_interview_endpoints_restricted(client, db_session):
     """User-scoped exam/interview persistence endpoints must return 503 and leak no private data."""
+    if not db_session.query(StudioUser).filter(StudioUser.id == "usr_private_1").first():
+        db_session.add(
+            StudioUser(
+                id="usr_private_1",
+                anvil_id="ANV-MODEPRIV001",
+                email="usr_private_1_modes@example.com",
+                full_name="Private Mode User",
+                password_hash="scrypt$test",
+            )
+        )
+        db_session.flush()
     db_session.add(
         RevisionNote(
             user_id="usr_private_1",

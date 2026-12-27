@@ -2,6 +2,8 @@ from abc import ABC, abstractmethod
 import os
 from pathlib import Path
 import re
+import time
+from typing import Iterable, List
 import uuid
 from fastapi import HTTPException, status
 
@@ -10,6 +12,9 @@ from app.core.config import settings
 SAFE_WORKSPACE_RE = re.compile(r"^[a-zA-Z0-9_-]{8,80}$")
 SAFE_CATEGORY_RE = re.compile(r"^[a-z0-9_-]{2,40}$")
 PDF_MAGIC = b"%PDF-"
+# Security note: Antivirus/ClamAV scanning is not integrated in this repository; uploaded files
+# undergo extension, MIME, magic-byte, page-count, encryption, and extracted-text-size checks
+# and are stored privately outside public static routes under server-generated UUID keys.
 
 
 def validate_workspace_id(workspace_id: str) -> str:
@@ -137,6 +142,33 @@ class LocalFileStorageBackend(FileStorageBackend):
             return self._resolve_key(storage_key).exists()
         except Exception:
             return False
+
+    def list_orphaned_keys(self, known_keys: Iterable[str]) -> List[str]:
+        """Identify files inside local storage root no longer referenced in database records."""
+        if not self.base_path.exists():
+            return []
+        known_set = {k.replace("\\", "/").lstrip("/") for k in known_keys if k}
+        orphans: List[str] = []
+        for path in self.base_path.rglob("*.pdf"):
+            rel = path.relative_to(self.base_path).as_posix()
+            if rel not in known_set:
+                orphans.append(rel)
+        return orphans
+
+    def purge_expired_files(self, retention_days: int) -> int:
+        """Delete local PDFs older than configured retention_days."""
+        if retention_days <= 0 or not self.base_path.exists():
+            return 0
+        cutoff = time.time() - (retention_days * 86400)
+        removed = 0
+        for path in self.base_path.rglob("*.pdf"):
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    removed += 1
+            except Exception:
+                continue
+        return removed
 
 
 def get_file_storage() -> FileStorageBackend:

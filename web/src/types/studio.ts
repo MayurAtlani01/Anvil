@@ -208,11 +208,14 @@ export interface EvaluationResult {
 export interface ExamAttempt {
   id: string;
   examId: string;
-  status: 'in_progress' | 'submitted' | 'handwritten_uploaded' | 'mapping_review' | 'evaluating' | 'evaluated';
+  status: 'created' | 'in_progress' | 'submitted' | 'handwritten_uploaded' | 'mapping_review' | 'evaluating' | 'evaluation_failed' | 'needs_review' | 'evaluated';
   submissionMode: 'typed' | 'handwritten_pdf';
   startedAt: string;
+  durationSeconds?: number;
+  deadlineAt?: string | null;
   submittedAt?: string | null;
   timeSpentSeconds: number;
+  version?: number;
   answerSheetFilename?: string | null;
   answerSheetPageCount?: number | null;
   totalAwardedMarks?: number | null;
@@ -240,6 +243,22 @@ export interface RecentScoreTrendItem {
   maxMarks: number;
   submissionMode: string;
   evaluatedAt: string;
+}
+
+export interface StudioUserInfo {
+  id: string;
+  email: string;
+  fullName: string;
+  role: string;
+}
+
+export interface StudioAuthSession {
+  accessToken: string;
+  refreshToken: string;
+  csrfToken: string;
+  expiresInSeconds: number;
+  user: StudioUserInfo;
+  workspaceId: string;
 }
 
 export interface StudioAnalytics {

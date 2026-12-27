@@ -6,16 +6,26 @@ from app.services.ai_service import ai_service
 from app.services.exam_studio_service import reconcile_question_marks
 
 
-WS_A = "ws_student_alpha_01"
-WS_B = "ws_student_beta_02"
-
-
 def _make_minimal_pdf_bytes() -> bytes:
     writer = PdfWriter()
     writer.add_blank_page(width=300, height=400)
     buf = io.BytesIO()
     writer.write(buf)
     return buf.getvalue()
+
+
+def _register_user(client, email: str, name: str = "Student User"):
+    res = client.post(
+        "/api/studio/auth/register",
+        json={"email": email, "fullName": name, "password": "SecurePassword123!"},
+    )
+    assert res.status_code == 201, res.text
+    data = res.json()
+    headers = {
+        "Authorization": f"Bearer {data['accessToken']}",
+        "X-Anvil-Workspace-Id": data["workspaceId"],
+    }
+    return data, headers
 
 
 def test_studio_capabilities_safe(client):
@@ -29,44 +39,55 @@ def test_studio_capabilities_safe(client):
     assert "AI_API_KEY" not in json.dumps(data).replace("AI_API_KEY is not configured", "")
 
 
-def test_workspace_isolation_and_validation(client):
-    # Invalid / missing workspace ID rejected cleanly
-    assert client.get("/api/studio/subjects").status_code == 400
-    assert client.get("/api/studio/subjects", headers={"X-Anvil-Workspace-Id": "../bad"}).status_code == 400
+def test_workspace_isolation_and_auth_enforcement(client):
+    # Unauthenticated private requests must fail closed with 401
+    assert client.get("/api/studio/subjects").status_code == 401
+    assert client.get("/api/studio/subjects", headers={"X-Anvil-Workspace-Id": "ws_forged_header_12"}).status_code == 401
 
-    # Create subject in workspace A
+    user_a, headers_a = _register_user(client, "alice.studio@example.com", "Alice")
+    _, headers_b = _register_user(client, "bob.studio@example.com", "Bob")
+
     res_a = client.post(
         "/api/studio/subjects",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         json={"name": "Data Structures", "code": "CS201"},
     )
     assert res_a.status_code == 201
     subj_id = res_a.json()["id"]
 
-    # Workspace B cannot see or delete Workspace A's subject
-    list_b = client.get("/api/studio/subjects", headers={"X-Anvil-Workspace-Id": WS_B})
+    # Bob cannot spoof Alice's workspace header (server rejects membership -> 403)
+    forged = client.get(
+        "/api/studio/subjects",
+        headers={
+            "Authorization": headers_b["Authorization"],
+            "X-Anvil-Workspace-Id": user_a["workspaceId"],
+        },
+    )
+    assert forged.status_code == 403
+
+    # Bob cannot see or delete Alice's subject in his own workspace
+    list_b = client.get("/api/studio/subjects", headers=headers_b)
     assert list_b.status_code == 200
     assert all(s["id"] != subj_id for s in list_b.json())
-
-    del_b = client.delete(f"/api/studio/subjects/{subj_id}", headers={"X-Anvil-Workspace-Id": WS_B})
-    assert del_b.status_code == 404
+    assert client.delete(f"/api/studio/subjects/{subj_id}", headers=headers_b).status_code == 404
 
 
 def test_resource_pdf_upload_validation_and_private_access(client):
-    # Reject non-PDF payload disguised as .pdf
+    _, headers_a = _register_user(client, "res.alice@example.com", "Alice Res")
+    _, headers_b = _register_user(client, "res.bob@example.com", "Bob Res")
+
     bad = client.post(
         "/api/studio/resources/upload",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         files={"file": ("fake.pdf", b"not-a-pdf-content", "application/pdf")},
         data={"resource_type": "notes"},
     )
     assert bad.status_code == 400
 
-    # Upload real PDF
     pdf_bytes = _make_minimal_pdf_bytes()
     up = client.post(
         "/api/studio/resources/upload",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         files={"file": ("DS_Syllabus.pdf", pdf_bytes, "application/pdf")},
         data={"resource_type": "syllabus", "university": "Mumbai University", "exam_year": "2024"},
     )
@@ -75,18 +96,16 @@ def test_resource_pdf_upload_validation_and_private_access(client):
     res_id = doc["id"]
     assert doc["filename"] == "DS_Syllabus.pdf"
     assert doc["pageCount"] == 1
-    assert doc["extractionStatus"] == "scanned"  # blank PDF has minimal selectable text
+    assert doc["extractionStatus"] == "scanned"
 
-    # Workspace A can download file; Workspace B receives 404
-    dl_a = client.get(f"/api/studio/resources/{res_id}/file", headers={"X-Anvil-Workspace-Id": WS_A})
+    dl_a = client.get(f"/api/studio/resources/{res_id}/file", headers=headers_a)
     assert dl_a.status_code == 200
     assert dl_a.headers["content-type"] == "application/pdf"
 
-    dl_b = client.get(f"/api/studio/resources/{res_id}/file", headers={"X-Anvil-Workspace-Id": WS_B})
+    dl_b = client.get(f"/api/studio/resources/{res_id}/file", headers=headers_b)
     assert dl_b.status_code == 404
 
-    # Cleanup
-    assert client.delete(f"/api/studio/resources/{res_id}", headers={"X-Anvil-Workspace-Id": WS_A}).status_code == 204
+    assert client.delete(f"/api/studio/resources/{res_id}", headers=headers_a).status_code == 204
 
 
 def test_reconcile_question_marks_exact_total():
@@ -95,17 +114,18 @@ def test_reconcile_question_marks_exact_total():
     assert sum(q["marks"] for q in reconciled) == 20
 
 
-def test_mock_exam_and_evaluation_end_to_end(client, monkeypatch):
-    # Without AI_API_KEY configured, exam generation returns 503 (never fake questions)
+def test_mock_exam_and_evaluation_end_to_end(client, db_session, monkeypatch):
+    user_data, headers_a = _register_user(client, "e2e.alice@example.com", "Alice E2E")
+
     subj = client.post(
         "/api/studio/subjects",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         json={"name": "Algorithms"},
     ).json()
 
     no_ai = client.post(
         "/api/studio/exams/generate",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         json={
             "subjectId": subj["id"],
             "mode": "custom_practice",
@@ -160,7 +180,6 @@ def test_mock_exam_and_evaluation_end_to_end(client, monkeypatch):
                     },
                 ],
             }
-        # Answer evaluation response
         return {
             "awardedMarks": 4.0,
             "confidence": "high",
@@ -184,7 +203,7 @@ def test_mock_exam_and_evaluation_end_to_end(client, monkeypatch):
 
     gen = client.post(
         "/api/studio/exams/generate",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         json={
             "subjectId": subj["id"],
             "mode": "custom_practice",
@@ -198,20 +217,19 @@ def test_mock_exam_and_evaluation_end_to_end(client, monkeypatch):
     exam = gen.json()
     assert exam["totalMarks"] == 15
     assert len(exam["questions"]) == 3
-    q1, q2, q3 = exam["questions"]
+    q1, _, q3 = exam["questions"]
     assert q1["evaluationSupported"] is True
-    assert q3["evaluationSupported"] is False  # programming placeholder flagged honestly
+    assert q3["evaluationSupported"] is False
 
-    # Start timed attempt, answer Q1 only (leave Q2 blank), submit & evaluate
     att = client.post(
         "/api/studio/attempts/start",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         json={"examId": exam["id"], "submissionMode": "typed"},
     ).json()
 
     sub = client.post(
         f"/api/studio/attempts/{att['id']}/submit",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         json={
             "answers": [
                 {"questionId": q1["id"], "typedAnswer": "Binary search requires a sorted array and runs in O(log n).", "isMarkedForReview": False}
@@ -222,33 +240,39 @@ def test_mock_exam_and_evaluation_end_to_end(client, monkeypatch):
     assert sub.status_code == 200
     assert sub.json()["status"] == "submitted"
 
-    ev = client.post(f"/api/studio/attempts/{att['id']}/evaluate", headers={"X-Anvil-Workspace-Id": WS_A})
+    ev = client.post(f"/api/studio/attempts/{att['id']}/evaluate", headers=headers_a)
     assert ev.status_code == 200
     ev_data = ev.json()
     assert ev_data["status"] == "evaluated"
-    # Max evaluable marks excludes q3 (programming placeholder) -> 5 + 5 = 10; q1 got 4.0, q2 blank got 0.0 -> 4/10 = 40%
     assert ev_data["maxMarks"] == 10.0
     assert ev_data["totalAwardedMarks"] == 4.0
     assert ev_data["percentage"] == 40.0
 
-    # Student override marks on q1 to 5.0
+    # Student CANNOT override marks directly -> 403 Forbidden
     q1_eval_id = next(e["id"] for e in ev_data["evaluations"] if e["questionId"] == q1["id"])
-    rev = client.post(
+    blocked = client.post(
         f"/api/studio/attempts/{att['id']}/evaluations/{q1_eval_id}/review",
-        headers={"X-Anvil-Workspace-Id": WS_A},
-        json={"studentOverrideMarks": 5.0, "studentChallengeNote": "Included edge case implicitly."},
+        headers=headers_a,
+        json={"studentOverrideMarks": 5.0, "studentChallengeNote": "Self grade attempt"},
     )
-    assert rev.status_code == 200
-    assert rev.json()["totalAwardedMarks"] == 5.0
-    assert rev.json()["percentage"] == 50.0
+    assert blocked.status_code == 403
 
-    # Analytics reflects real evaluated attempt
-    analytics = client.get("/api/studio/analytics", headers={"X-Anvil-Workspace-Id": WS_A}).json()
+    # Student CAN file a dispute note cleanly without altering AI marks
+    dispute = client.post(
+        f"/api/studio/attempts/{att['id']}/evaluations/{q1_eval_id}/review",
+        headers=headers_a,
+        json={"studentChallengeNote": "Included edge case implicitly."},
+    )
+    assert dispute.status_code == 200
+    assert dispute.json()["totalAwardedMarks"] == 4.0
+
+    analytics = client.get("/api/studio/analytics", headers=headers_a).json()
     assert analytics["evaluatedAttempts"] >= 1
     assert any(t["topic"] == "Binary Search" for t in analytics["topicPerformance"])
 
 
 def test_handwritten_pdf_mapping_review_and_evaluation(client, monkeypatch):
+    _, headers_a = _register_user(client, "hw.alice@example.com", "Alice HW")
     monkeypatch.setattr(ai_service, "api_key", "test-key")
 
     async def fake_llm(prompt: str, system_instruction: str, **kwargs):
@@ -297,7 +321,7 @@ def test_handwritten_pdf_mapping_review_and_evaluation(client, monkeypatch):
 
     exam = client.post(
         "/api/studio/exams/generate",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         json={
             "mode": "custom_practice",
             "totalMarks": 10,
@@ -310,14 +334,13 @@ def test_handwritten_pdf_mapping_review_and_evaluation(client, monkeypatch):
 
     att = client.post(
         "/api/studio/attempts/start",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         json={"examId": exam["id"], "submissionMode": "handwritten_pdf"},
     ).json()
 
-    # Upload blank scanned PDF -> triggers multimodal OCR branch and unlabeled mapping_review
     up = client.post(
         f"/api/studio/attempts/{att['id']}/handwritten-upload",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         files={"file": ("handwritten.pdf", _make_minimal_pdf_bytes(), "application/pdf")},
     )
     assert up.status_code == 200
@@ -326,22 +349,18 @@ def test_handwritten_pdf_mapping_review_and_evaluation(client, monkeypatch):
     ans_id = att_data["answers"][0]["id"]
     assert att_data["answers"][0]["needsReview"] is True
 
-    # Evaluating before mapping unlabeled answer returns 400
-    premature = client.post(f"/api/studio/attempts/{att['id']}/evaluate", headers={"X-Anvil-Workspace-Id": WS_A})
+    premature = client.post(f"/api/studio/attempts/{att['id']}/evaluate", headers=headers_a)
     assert premature.status_code == 400
 
-    # Student assigns unlabeled answer to q_id cleanly
     mapped = client.patch(
         f"/api/studio/attempts/{att['id']}/mappings",
-        headers={"X-Anvil-Workspace-Id": WS_A},
+        headers=headers_a,
         json={"mappings": [{"submittedAnswerId": ans_id, "questionId": q_id, "needsReview": False}]},
     )
     assert mapped.status_code == 200
     assert mapped.json()["status"] == "handwritten_uploaded"
 
-    # Evaluate now succeeds cleanly
-    ev = client.post(f"/api/studio/attempts/{att['id']}/evaluate", headers={"X-Anvil-Workspace-Id": WS_A})
+    ev = client.post(f"/api/studio/attempts/{att['id']}/evaluate", headers=headers_a)
     assert ev.status_code == 200
     assert ev.json()["totalAwardedMarks"] == 8.0
     assert ev.json()["percentage"] == 80.0
-

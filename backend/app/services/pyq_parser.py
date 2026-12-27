@@ -6,8 +6,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-MAX_PDF_BYTES = 15 * 1024 * 1024  # 15 MB per file
+from app.core.config import settings
+
+MAX_PDF_BYTES = max(1, settings.MAX_STUDIO_PDF_MB) * 1024 * 1024
 MAX_PDF_PAGES = 80
+MAX_EXTRACTED_CHARS = max(50000, settings.MAX_EXTRACTED_TEXT_CHARS)
 MIN_MEANINGFUL_CHARS_TOTAL = 40
 MIN_MEANINGFUL_CHARS_PER_PAGE = 25
 
@@ -201,11 +204,17 @@ def extract_pdf_pages_pypdf(file_bytes: bytes, filename: str) -> Dict[str, Any]:
         )
 
     raw_pages: List[Dict[str, Any]] = []
+    running_chars = 0
     for idx, page in enumerate(reader.pages, start=1):
         try:
             txt = page.extract_text() or ""
         except Exception:
             txt = ""
+        running_chars += len(txt)
+        if running_chars > MAX_EXTRACTED_CHARS:
+            raise ValueError(
+                f"'{filename}' extracted text exceeds safe processing cap ({MAX_EXTRACTED_CHARS} chars)."
+            )
         raw_pages.append({
             "pageNumber": idx,
             "text": txt,

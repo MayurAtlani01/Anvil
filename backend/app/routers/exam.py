@@ -1,10 +1,15 @@
+from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from app.core.observability import metrics, request_id_ctx
+from app.core.security import hash_client_ip
 from app.db.database import get_db
 from app.db.models import Bookmark, Formula, Question, RevisionNote
 from app.dependencies import require_authenticated_persistence
+from app.dependencies.studio_auth import get_optional_studio_user_id
 from app.schemas.bookmarks import BookmarkResponse
 from app.schemas.exam import (
     QuestionCreate,
@@ -21,12 +26,20 @@ from app.schemas.exam import (
     PyqPatternAnalyzeRequest,
     PyqPatternAnalyzeResponse,
 )
+from app.services.ai_quota_service import reconcile_ai_quota, reserve_ai_quota
 from app.services.ai_service import ai_service
+from app.services.cache_service import curated_library_cache
+from app.services.idempotency_service import (
+    begin_idempotent_operation,
+    complete_idempotent_operation,
+    fail_idempotent_operation,
+)
 from app.services.pyq_parser import (
     MAX_PDF_BYTES,
     extract_pdf_pages_pypdf,
     parse_questions_from_pages,
 )
+from app.services.rate_limiter import rate_limit
 
 router = APIRouter(prefix="/api/exam", tags=["Exam Mode"])
 
@@ -76,7 +89,7 @@ def list_pyqs(
     return query.order_by(Question.created_at.desc()).all()
 
 
-@router.get("/pyqs/library", response_model=List[QuestionResponse])
+@router.get("/pyqs/library", response_model=List[QuestionResponse], dependencies=[Depends(rate_limit("read"))])
 def list_library_pyqs(
     subject: Optional[str] = Query(None),
     topic: Optional[str] = Query(None),
@@ -85,8 +98,12 @@ def list_library_pyqs(
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Retrieve curated Anvil Library PYQs only."""
-    return list_pyqs(
+    """Retrieve curated Anvil Library PYQs only (public read-only, short-TTL cached)."""
+    cache_key = f"pyqs:{subject or ''}:{topic or ''}:{year or ''}:{difficulty or ''}:{search or ''}"
+    cached = curated_library_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    rows = list_pyqs(
         subject=subject,
         topic=topic,
         year=year,
@@ -95,6 +112,9 @@ def list_library_pyqs(
         scope="library",
         db=db,
     )
+    serialized = [QuestionResponse.model_validate(r).model_dump(by_alias=True) for r in rows]
+    curated_library_cache.set(cache_key, serialized)
+    return serialized
 
 
 @router.get(
@@ -211,21 +231,28 @@ def list_formulas(
     return query.order_by(Formula.created_at.desc()).all()
 
 
-@router.get("/formulas/library", response_model=List[FormulaResponse])
+@router.get("/formulas/library", response_model=List[FormulaResponse], dependencies=[Depends(rate_limit("read"))])
 def list_library_formulas(
     subject: Optional[str] = Query(None),
     topic: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Retrieve curated Anvil Formulas only."""
-    return list_formulas(
+    """Retrieve curated Anvil Formulas only (public read-only, short-TTL cached)."""
+    cache_key = f"formulas:{subject or ''}:{topic or ''}:{search or ''}"
+    cached = curated_library_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    rows = list_formulas(
         subject=subject,
         topic=topic,
         search=search,
         scope="library",
         db=db,
     )
+    serialized = [FormulaResponse.model_validate(r).model_dump(by_alias=True) for r in rows]
+    curated_library_cache.set(cache_key, serialized)
+    return serialized
 
 
 @router.get(
@@ -419,39 +446,137 @@ def list_exam_bookmarks(
 # 6. STATELESS EXAM AI GENERATION
 # ==========================================
 
-@router.post("/revision-notes/generate", response_model=ExamRevisionNoteGenerateResponse)
-async def generate_exam_revision_note(body: ExamRevisionNoteGenerateRequest):
+@router.post("/revision-notes/generate", response_model=ExamRevisionNoteGenerateResponse, dependencies=[Depends(rate_limit("ai"))])
+async def generate_exam_revision_note(
+    body: ExamRevisionNoteGenerateRequest,
+    request: Request,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    user_id: Optional[str] = Depends(get_optional_studio_user_id),
+    db: Session = Depends(get_db),
+):
     """Statelessly generate structured Exam Mode revision notes from selected text.
-    Returns HTTP 503 if AI provider is not configured. Never persists user data.
+    Returns HTTP 503 if AI provider is not configured. Never persists user content.
     """
-    return await ai_service.generate_exam_revision_note(
-        text=body.text,
-        title=body.title,
-        subject=body.subject,
-        chapter=body.chapter,
+    client_ip = hash_client_ip(request.client.host if request.client else "unknown")
+    scope_key = f"{user_id or client_ip}:exam_revision_note"
+    idemp = begin_idempotent_operation(
+        db=db,
+        scope_key=scope_key,
+        operation="exam_revision_note",
+        idempotency_key=idempotency_key,
+        request_payload=body.model_dump(),
     )
+    if idemp.replayed and idemp.response_body is not None:
+        return JSONResponse(status_code=idemp.response_status, content=idemp.response_body)
+
+    ledger = reserve_ai_quota(
+        db=db,
+        operation_type="revision_note",
+        provider=ai_service.provider,
+        model=ai_service.model,
+        user_id=user_id,
+        client_ip_hash=client_ip,
+        request_id=request_id_ctx.get("-"),
+    )
+    started = datetime.now(timezone.utc)
+    try:
+        result = await ai_service.generate_exam_revision_note(
+            text=body.text,
+            title=body.title,
+            subject=body.subject,
+            chapter=body.chapter,
+        )
+        reconcile_ai_quota(
+            db,
+            ledger.id,
+            success=True,
+            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+            input_tokens=ai_service.last_usage.get("input_tokens"),
+            output_tokens=ai_service.last_usage.get("output_tokens"),
+            total_tokens=ai_service.last_usage.get("total_tokens"),
+        )
+        complete_idempotent_operation(db, idemp.record_id, 200, result.model_dump(mode="json"))
+        return result
+    except Exception:
+        reconcile_ai_quota(
+            db,
+            ledger.id,
+            success=False,
+            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+        )
+        fail_idempotent_operation(db, idemp.record_id)
+        raise
 
 
-@router.post("/quiz/generate", response_model=ExamQuizGenerateResponse)
-async def generate_exam_quiz(body: ExamQuizGenerateRequest):
+@router.post("/quiz/generate", response_model=ExamQuizGenerateResponse, dependencies=[Depends(rate_limit("ai"))])
+async def generate_exam_quiz(
+    body: ExamQuizGenerateRequest,
+    request: Request,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    user_id: Optional[str] = Depends(get_optional_studio_user_id),
+    db: Session = Depends(get_db),
+):
     """Statelessly generate Exam Mode MCQ quiz questions from selected text.
-    Returns HTTP 503 if AI provider is not configured. Never persists user data.
+    Returns HTTP 503 if AI provider is not configured. Never persists user content.
     """
-    return await ai_service.generate_exam_quiz(
-        text=body.text,
-        count=body.count,
-        difficulty=body.difficulty,
-        question_type=body.questionType,
-        subject=body.subject,
-        chapter=body.chapter,
+    client_ip = hash_client_ip(request.client.host if request.client else "unknown")
+    scope_key = f"{user_id or client_ip}:exam_quiz"
+    idemp = begin_idempotent_operation(
+        db=db,
+        scope_key=scope_key,
+        operation="exam_quiz",
+        idempotency_key=idempotency_key,
+        request_payload=body.model_dump(),
     )
+    if idemp.replayed and idemp.response_body is not None:
+        return JSONResponse(status_code=idemp.response_status, content=idemp.response_body)
+
+    ledger = reserve_ai_quota(
+        db=db,
+        operation_type="quiz",
+        provider=ai_service.provider,
+        model=ai_service.model,
+        user_id=user_id,
+        client_ip_hash=client_ip,
+        request_id=request_id_ctx.get("-"),
+    )
+    started = datetime.now(timezone.utc)
+    try:
+        result = await ai_service.generate_exam_quiz(
+            text=body.text,
+            count=body.count,
+            difficulty=body.difficulty,
+            question_type=body.questionType,
+            subject=body.subject,
+            chapter=body.chapter,
+        )
+        reconcile_ai_quota(
+            db,
+            ledger.id,
+            success=True,
+            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+            input_tokens=ai_service.last_usage.get("input_tokens"),
+            output_tokens=ai_service.last_usage.get("output_tokens"),
+            total_tokens=ai_service.last_usage.get("total_tokens"),
+        )
+        complete_idempotent_operation(db, idemp.record_id, 200, result.model_dump(mode="json"))
+        return result
+    except Exception:
+        reconcile_ai_quota(
+            db,
+            ledger.id,
+            success=False,
+            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+        )
+        fail_idempotent_operation(db, idemp.record_id)
+        raise
 
 
 # ==========================================
 # 7. PYQ PATTERN EXPLORER (TRANSIENT PDF + AI)
 # ==========================================
 
-@router.post("/pyq-patterns/extract-pdf", response_model=PyqPaperExtractResponse)
+@router.post("/pyq-patterns/extract-pdf", response_model=PyqPaperExtractResponse, dependencies=[Depends(rate_limit("upload"))])
 async def extract_pyq_pdf(
     file: UploadFile = File(...),
     source_doc_id: Optional[str] = Query(None, max_length=120),
@@ -478,7 +603,7 @@ async def extract_pyq_pdf(
     if len(raw_bytes) > MAX_PDF_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"'{filename}' exceeds maximum PDF upload size of 15 MB.",
+            detail=f"'{filename}' exceeds maximum PDF upload size limit.",
         )
 
     doc_id = (source_doc_id or f"doc_{abs(hash(filename)) % 1000000}").strip()
@@ -490,6 +615,7 @@ async def extract_pyq_pdf(
             detail=str(exc),
         ) from exc
 
+    metrics.inc("pdf_parses_total")
     effective_year = exam_year if exam_year is not None else extracted["metadataHints"].get("examYear")
     questions = (
         parse_questions_from_pages(
@@ -513,7 +639,56 @@ async def extract_pyq_pdf(
     )
 
 
-@router.post("/pyq-patterns/analyze", response_model=PyqPatternAnalyzeResponse)
-async def analyze_pyq_patterns(body: PyqPatternAnalyzeRequest):
+@router.post("/pyq-patterns/analyze", response_model=PyqPatternAnalyzeResponse, dependencies=[Depends(rate_limit("ai"))])
+async def analyze_pyq_patterns(
+    body: PyqPatternAnalyzeRequest,
+    request: Request,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    user_id: Optional[str] = Depends(get_optional_studio_user_id),
+    db: Session = Depends(get_db),
+):
     """Statelessly enrich extracted PYQ questions with topic/type classification & similarity groups."""
-    return await ai_service.analyze_pyq_patterns(body)
+    client_ip = hash_client_ip(request.client.host if request.client else "unknown")
+    scope_key = f"{user_id or client_ip}:pyq_analyze"
+    idemp = begin_idempotent_operation(
+        db=db,
+        scope_key=scope_key,
+        operation="pyq_analyze",
+        idempotency_key=idempotency_key,
+        request_payload=body.model_dump(),
+    )
+    if idemp.replayed and idemp.response_body is not None:
+        return JSONResponse(status_code=idemp.response_status, content=idemp.response_body)
+
+    ledger = reserve_ai_quota(
+        db=db,
+        operation_type="pyq_analyze",
+        provider=ai_service.provider,
+        model=ai_service.model,
+        user_id=user_id,
+        client_ip_hash=client_ip,
+        request_id=request_id_ctx.get("-"),
+    )
+    started = datetime.now(timezone.utc)
+    try:
+        result = await ai_service.analyze_pyq_patterns(body)
+        reconcile_ai_quota(
+            db,
+            ledger.id,
+            success=True,
+            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+            input_tokens=ai_service.last_usage.get("input_tokens"),
+            output_tokens=ai_service.last_usage.get("output_tokens"),
+            total_tokens=ai_service.last_usage.get("total_tokens"),
+        )
+        complete_idempotent_operation(db, idemp.record_id, 200, result.model_dump(mode="json"))
+        return result
+    except Exception:
+        reconcile_ai_quota(
+            db,
+            ledger.id,
+            success=False,
+            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+        )
+        fail_idempotent_operation(db, idemp.record_id)
+        raise

@@ -7,6 +7,7 @@ import {
   GraduationCap,
   Layers,
   LayoutDashboard,
+  LogOut,
   Menu,
   RefreshCw,
   Settings,
@@ -38,12 +39,41 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
     activeNav,
     setActiveNav,
     capabilities,
+    authUser,
+    authRequired,
+    loginUser,
+    registerUser,
+    logoutUser,
     isBootstrapping,
     errorMessage,
     clearError,
     bootstrap,
   } = useStudioStore();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [emailInput, setEmailInput] = useState('');
+  const [fullNameInput, setFullNameInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authErr, setAuthErr] = useState<string | null>(null);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthErr(null);
+    setAuthSubmitting(true);
+    try {
+      if (authMode === 'login') {
+        await loginUser(emailInput.trim(), passwordInput);
+      } else {
+        await registerUser(emailInput.trim(), fullNameInput.trim(), passwordInput);
+      }
+      setPasswordInput('');
+    } catch (err) {
+      setAuthErr(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
 
   const currentNav = NAV_ITEMS.find((item) => item.id === activeNav) || NAV_ITEMS[0];
 
@@ -181,6 +211,11 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
           </div>
 
           <div className="flex items-center gap-2">
+            {authUser && (
+              <span className="hidden md:inline text-xs text-[#9CA3AF]">
+                {authUser.fullName}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => void bootstrap()}
@@ -190,6 +225,17 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
               <RefreshCw className={`w-3.5 h-3.5 ${isBootstrapping ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Refresh</span>
             </button>
+            {authUser && (
+              <button
+                type="button"
+                onClick={() => void logoutUser()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171B22] hover:bg-[#1D222B] border border-[#252A34] text-xs font-medium text-[#E5E7EB]"
+                title="Sign out"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -207,7 +253,78 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 max-w-6xl w-full mx-auto">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 max-w-6xl w-full mx-auto">
+          {authRequired && activeNav !== 'pyq-explorer' && activeNav !== 'settings' ? (
+            <div className="max-w-md mx-auto mt-8 rounded-2xl bg-[#12151A] border border-[#252A34] p-6 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  {authMode === 'login' ? 'Sign in to AI Exam Studio' : 'Create Studio Account'}
+                </h2>
+                <p className="text-xs text-[#9CA3AF] mt-1">
+                  Your study PDFs, mock exams, handwritten answer sheets, and evaluations are privately isolated to your account.
+                </p>
+              </div>
+
+              {authErr && (
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
+                  {authErr}
+                </div>
+              )}
+
+              <form onSubmit={handleAuthSubmit} className="space-y-3">
+                {authMode === 'register' && (
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    placeholder="Full Name"
+                    value={fullNameInput}
+                    onChange={(e) => setFullNameInput(e.target.value)}
+                    className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-3.5 py-2 text-xs text-white"
+                  />
+                )}
+                <input
+                  type="email"
+                  required
+                  placeholder="Email address"
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-3.5 py-2 text-xs text-white"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  placeholder="Password (min 8 chars)"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-3.5 py-2 text-xs text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={authSubmitting}
+                  className="w-full py-2.5 rounded-xl bg-[#34D399] text-[#0B0D10] text-xs font-bold hover:opacity-90 disabled:opacity-50"
+                >
+                  {authSubmitting ? 'Please wait...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
+                </button>
+              </form>
+
+              <div className="text-center text-xs text-[#9CA3AF]">
+                {authMode === 'login' ? (
+                  <button type="button" onClick={() => setAuthMode('register')} className="text-[#34D399] hover:underline">
+                    New to ANVIL Studio? Create an account
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setAuthMode('login')} className="text-[#34D399] hover:underline">
+                    Already have an account? Sign in
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            children
+          )}
+        </main>
       </div>
     </div>
   );

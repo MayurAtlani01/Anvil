@@ -51,6 +51,7 @@ function formatSeconds(totalSec: number): string {
 export const ExamStudioPage: React.FC = () => {
   const {
     capabilities,
+    authUser,
     subjects,
     resources,
     exams,
@@ -227,7 +228,8 @@ export const ExamStudioPage: React.FC = () => {
       const updated = await studioApi.saveAttemptAnswers(
         activeAttempt.id,
         buildDraftPayload(),
-        elapsed
+        elapsed,
+        activeAttempt.version
       );
       upsertAttempt(updated);
     } catch {
@@ -375,11 +377,14 @@ export const ExamStudioPage: React.FC = () => {
     }
   };
 
+  const canAdjustMarks = authUser?.role === 'instructor' || authUser?.role === 'admin';
+
   const handleSaveOverride = async (evalId: string) => {
     if (!activeAttempt) return;
     setActionError(null);
     try {
-      const parsedMarks = overrideMarks.trim() !== '' ? Number(overrideMarks) : undefined;
+      const parsedMarks =
+        canAdjustMarks && overrideMarks.trim() !== '' ? Number(overrideMarks) : undefined;
       const updated = await studioApi.reviewEvaluation(activeAttempt.id, evalId, {
         studentOverrideMarks: parsedMarks,
         studentChallengeNote: overrideNote.trim() || undefined,
@@ -388,7 +393,7 @@ export const ExamStudioPage: React.FC = () => {
       setOverrideTargetId(null);
       void refreshAll();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to save override.');
+      setActionError(err instanceof Error ? err.message : 'Failed to save review request.');
     }
   };
 
@@ -1417,24 +1422,26 @@ export const ExamStudioPage: React.FC = () => {
                           }}
                           className="no-print text-xs text-[#34D399] hover:underline"
                         >
-                          Challenge / Override Marks
+                          {canAdjustMarks ? 'Adjust / Review Marks' : 'Request Review / Dispute'}
                         </button>
                       </div>
 
                       {overrideTargetId === ev.id && (
                         <div className="no-print rounded-xl bg-[#171B22] border border-[#252A34] p-3 space-y-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label className="text-[#9CA3AF]">Override Marks (max {ev.maxMarks}):</label>
-                            <input
-                              type="number"
-                              step="0.5"
-                              min={0}
-                              max={ev.maxMarks}
-                              value={overrideMarks}
-                              onChange={(e) => setOverrideMarks(e.target.value)}
-                              className="w-24 rounded-lg bg-[#12151A] border border-[#252A34] px-2.5 py-1 text-xs text-white"
-                            />
-                          </div>
+                          {canAdjustMarks && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="text-[#9CA3AF]">Reviewer Marks (max {ev.maxMarks}):</label>
+                              <input
+                                type="number"
+                                step="0.5"
+                                min={0}
+                                max={ev.maxMarks}
+                                value={overrideMarks}
+                                onChange={(e) => setOverrideMarks(e.target.value)}
+                                className="w-24 rounded-lg bg-[#12151A] border border-[#252A34] px-2.5 py-1 text-xs text-white"
+                              />
+                            </div>
+                          )}
                           <input
                             type="text"
                             value={overrideNote}
@@ -1447,7 +1454,7 @@ export const ExamStudioPage: React.FC = () => {
                             onClick={() => handleSaveOverride(ev.id)}
                             className="px-3.5 py-1.5 rounded-lg bg-[#34D399] text-[#0B0D10] text-xs font-bold"
                           >
-                            Save Review Override
+                            {canAdjustMarks ? 'Save Reviewer Adjustment' : 'Submit Review Request'}
                           </button>
                         </div>
                       )}

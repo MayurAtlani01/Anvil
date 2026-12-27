@@ -1,4 +1,4 @@
-from app.db.models import Annotation, Bookmark, Flashcard, Note, ProgressEntry
+from app.db.models import Annotation, Bookmark, Flashcard, Note, ProgressEntry, StudioUser
 
 
 def test_removed_auth_endpoints_not_available(client):
@@ -10,7 +10,17 @@ def test_removed_auth_endpoints_not_available(client):
 
 def test_user_scoped_crud_endpoints_restricted_without_auth(client, db_session):
     """Verify user-scoped persistence endpoints are disabled (503) and never leak private data."""
-    # Seed private user records directly in DB
+    # Seed private user identity & records directly in DB
+    db_session.add(
+        StudioUser(
+            id="usr_private_1",
+            anvil_id="ANV-CRUDPRIV001",
+            email="usr_private_1_crud@example.com",
+            full_name="Private Crud User",
+            password_hash="scrypt$test",
+        )
+    )
+    db_session.flush()
     db_session.add(
         Bookmark(
             user_id="usr_private_1",

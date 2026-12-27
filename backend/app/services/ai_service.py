@@ -1,11 +1,15 @@
+import asyncio
 import json
+import random
 import re
+import time
 from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, status
 import httpx
 from pydantic import ValidationError
 
 from app.core.config import settings
+from app.core.observability import metrics
 from app.schemas.ai import (
     SummarizeResponse,
     ExplainResponse,
@@ -23,6 +27,49 @@ from app.schemas.exam import (
 )
 
 
+class AICircuitBreaker:
+    """Provider-level circuit breaker with closed / open / half_open states."""
+
+    def __init__(self, failure_threshold: int = 5, recovery_seconds: int = 60) -> None:
+        self.failure_threshold = max(1, failure_threshold)
+        self.recovery_seconds = max(5, recovery_seconds)
+        self.state = "closed"
+        self.failures = 0
+        self.opened_at: Optional[float] = None
+
+    def before_call(self) -> None:
+        if self.state == "open":
+            elapsed = time.monotonic() - (self.opened_at or 0.0)
+            if elapsed < self.recovery_seconds:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="AI provider temporarily unavailable (circuit open due to repeated upstream failures). Please retry shortly.",
+                )
+            self.state = "half_open"
+
+    def record_success(self) -> None:
+        self.failures = 0
+        self.state = "closed"
+        self.opened_at = None
+
+    def record_failure(self) -> None:
+        self.failures += 1
+        if self.state == "half_open" or self.failures >= self.failure_threshold:
+            self.state = "open"
+            self.opened_at = time.monotonic()
+
+    def reset(self) -> None:
+        self.state = "closed"
+        self.failures = 0
+        self.opened_at = None
+
+
+def _sanitize_untrusted_delimiters(text: str) -> str:
+    """Escape XML-like prompt wrapper tags inside untrusted PDFs/selections to prevent prompt escape."""
+    cleaned = re.sub(r"<\s*/?\s*(?:UNTRUSTED_STUDY_TEXT|UNTRUSTED_STUDENT_ANSWER|STUDY_RESOURCES|PYQ_QUESTIONS)\s*>", "[TAG]", text, flags=re.IGNORECASE)
+    return cleaned
+
+
 class AIService:
     """Service abstraction for AI features (Summarization, Explanation, Translation, Flashcard generation,
     Interview Answer Evaluation, Question Generation from Screen/Document, and Resume Analysis).
@@ -35,6 +82,27 @@ class AIService:
         self.api_key = settings.AI_API_KEY
         self.provider = settings.AI_PROVIDER.lower()
         self.model = settings.AI_MODEL
+        self.circuit_breaker = AICircuitBreaker(
+            failure_threshold=settings.AI_CIRCUIT_BREAKER_THRESHOLD,
+            recovery_seconds=settings.AI_CIRCUIT_BREAKER_RECOVERY_SEC,
+        )
+        self._semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._semaphore: Optional[asyncio.Semaphore] = None
+        self.last_usage: Dict[str, Optional[int]] = {
+            "input_tokens": None,
+            "output_tokens": None,
+            "total_tokens": None,
+        }
+
+    def reset_circuit_breaker(self) -> None:
+        self.circuit_breaker.reset()
+
+    def _get_semaphore(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._semaphore is None or self._semaphore_loop is not loop:
+            self._semaphore = asyncio.Semaphore(max(1, settings.AI_MAX_CONCURRENT_REQUESTS))
+            self._semaphore_loop = loop
+        return self._semaphore
 
     def _ensure_configured(self) -> None:
         if not self.api_key or not self.api_key.strip():
@@ -50,90 +118,181 @@ class AIService:
         image_base64: Optional[str] = None,
         mime_type: str = "image/png",
     ) -> str:
-        """Call external LLM provider with optional image data for multimodal inspection."""
+        """Call external LLM provider with retries, circuit breaker, concurrency cap, and token limits."""
         self._ensure_configured()
+        self.circuit_breaker.before_call()
+        self.last_usage = {"input_tokens": None, "output_tokens": None, "total_tokens": None}
 
-        if self.provider == "gemini":
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
-            headers = {"Content-Type": "application/json"}
+        timeout = httpx.Timeout(
+            connect=settings.AI_TIMEOUT_CONNECT_SEC,
+            read=settings.AI_TIMEOUT_READ_SEC,
+            write=15.0,
+            pool=10.0,
+        )
+        max_attempts = max(1, 1 + settings.AI_MAX_RETRIES)
 
-            parts: List[Dict[str, Any]] = []
-            if image_base64:
-                parts.append({
-                    "inlineData": {
-                        "mimeType": mime_type,
-                        "data": image_base64.strip(),
-                    }
-                })
-            parts.append({"text": prompt})
-
-            payload: Dict[str, Any] = {"contents": [{"parts": parts}]}
-            if system_instruction:
-                payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
-
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                res = await client.post(url, headers=headers, json=payload)
-                if res.status_code != 200:
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail=f"Gemini API returned error: {res.text}",
-                    )
-                data = res.json()
+        async with self._get_semaphore():
+            for attempt in range(max_attempts):
+                start_t = time.perf_counter()
                 try:
-                    return data["candidates"][0]["content"]["parts"][0]["text"]
-                except (KeyError, IndexError):
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail="Unexpected response format from Gemini API",
-                    )
+                    metrics.inc("ai_calls_total")
+                    if self.provider == "gemini":
+                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+                        headers = {"Content-Type": "application/json"}
 
-        elif self.provider in ("openai", "custom"):
-            url = "https://api.openai.com/v1/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            }
-            messages = []
-            if system_instruction:
-                messages.append({"role": "system", "content": system_instruction})
+                        parts: List[Dict[str, Any]] = []
+                        if image_base64:
+                            parts.append({
+                                "inlineData": {
+                                    "mimeType": mime_type,
+                                    "data": image_base64.strip(),
+                                }
+                            })
+                        parts.append({"text": prompt})
 
-            if image_base64:
-                content: List[Dict[str, Any]] = [
-                    {"type": "text", "text": prompt},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{mime_type};base64,{image_base64.strip()}"},
-                    },
-                ]
-                messages.append({"role": "user", "content": content})
-            else:
-                messages.append({"role": "user", "content": prompt})
+                        payload: Dict[str, Any] = {
+                            "contents": [{"parts": parts}],
+                            "generationConfig": {"maxOutputTokens": settings.AI_MAX_OUTPUT_TOKENS},
+                        }
+                        if system_instruction:
+                            payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
-            payload = {
-                "model": self.model or "gpt-4o-mini",
-                "messages": messages,
-                "temperature": 0.3,
-            }
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                res = await client.post(url, headers=headers, json=payload)
-                if res.status_code != 200:
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail=f"OpenAI API returned error: {res.text}",
-                    )
-                data = res.json()
-                try:
-                    return data["choices"][0]["message"]["content"]
-                except (KeyError, IndexError):
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail="Unexpected response format from OpenAI API",
-                    )
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_501_NOT_IMPLEMENTED,
-                detail=f"AI Provider '{self.provider}' is not supported yet.",
-            )
+                        async with httpx.AsyncClient(timeout=timeout) as client:
+                            res = await client.post(url, headers=headers, json=payload)
+
+                        if res.status_code in (429, 502, 503, 504) and attempt < max_attempts - 1:
+                            await asyncio.sleep(0.15 * (2 ** attempt) + random.uniform(0.0, 0.1))
+                            continue
+
+                        if res.status_code == 429:
+                            self.circuit_breaker.record_failure()
+                            raise HTTPException(
+                                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                                detail="AI provider rate limit exceeded. Please retry shortly.",
+                            )
+                        if res.status_code >= 400 and res.status_code < 500:
+                            # Permanent 4xx request/auth error: do not trip circuit breaker repeatedly or retry
+                            raise HTTPException(
+                                status_code=status.HTTP_502_BAD_GATEWAY,
+                                detail=f"AI provider rejected request (HTTP {res.status_code}).",
+                            )
+                        if res.status_code != 200:
+                            self.circuit_breaker.record_failure()
+                            raise HTTPException(
+                                status_code=status.HTTP_502_BAD_GATEWAY,
+                                detail=f"AI provider returned upstream error (HTTP {res.status_code}).",
+                            )
+                        data = res.json()
+                        usage_meta = data.get("usageMetadata") or {}
+                        if isinstance(usage_meta, dict) and usage_meta:
+                            self.last_usage = {
+                                "input_tokens": usage_meta.get("promptTokenCount"),
+                                "output_tokens": usage_meta.get("candidatesTokenCount"),
+                                "total_tokens": usage_meta.get("totalTokenCount"),
+                            }
+                        try:
+                            text_out = data["candidates"][0]["content"]["parts"][0]["text"]
+                            self.circuit_breaker.record_success()
+                            metrics.observe("ai_call", (time.perf_counter() - start_t) * 1000.0)
+                            return text_out
+                        except (KeyError, IndexError) as exc:
+                            self.circuit_breaker.record_failure()
+                            raise HTTPException(
+                                status_code=status.HTTP_502_BAD_GATEWAY,
+                                detail="Unexpected response format from Gemini API",
+                            ) from exc
+
+                    elif self.provider in ("openai", "custom"):
+                        url = "https://api.openai.com/v1/chat/completions"
+                        headers = {
+                            "Authorization": f"Bearer {self.api_key}",
+                            "Content-Type": "application/json",
+                        }
+                        messages: List[Dict[str, Any]] = []
+                        if system_instruction:
+                            messages.append({"role": "system", "content": system_instruction})
+
+                        if image_base64:
+                            content: List[Dict[str, Any]] = [
+                                {"type": "text", "text": prompt},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:{mime_type};base64,{image_base64.strip()}"},
+                                },
+                            ]
+                            messages.append({"role": "user", "content": content})
+                        else:
+                            messages.append({"role": "user", "content": prompt})
+
+                        payload = {
+                            "model": self.model or "gpt-4o-mini",
+                            "messages": messages,
+                            "temperature": 0.3,
+                            "max_tokens": settings.AI_MAX_OUTPUT_TOKENS,
+                        }
+                        async with httpx.AsyncClient(timeout=timeout) as client:
+                            res = await client.post(url, headers=headers, json=payload)
+
+                        if res.status_code in (429, 502, 503, 504) and attempt < max_attempts - 1:
+                            await asyncio.sleep(0.15 * (2 ** attempt) + random.uniform(0.0, 0.1))
+                            continue
+
+                        if res.status_code == 429:
+                            self.circuit_breaker.record_failure()
+                            raise HTTPException(
+                                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                                detail="AI provider rate limit exceeded. Please retry shortly.",
+                            )
+                        if res.status_code >= 400 and res.status_code < 500:
+                            raise HTTPException(
+                                status_code=status.HTTP_502_BAD_GATEWAY,
+                                detail=f"AI provider rejected request (HTTP {res.status_code}).",
+                            )
+                        if res.status_code != 200:
+                            self.circuit_breaker.record_failure()
+                            raise HTTPException(
+                                status_code=status.HTTP_502_BAD_GATEWAY,
+                                detail=f"AI provider returned upstream error (HTTP {res.status_code}).",
+                            )
+                        data = res.json()
+                        usage_meta = data.get("usage") or {}
+                        if isinstance(usage_meta, dict) and usage_meta:
+                            self.last_usage = {
+                                "input_tokens": usage_meta.get("prompt_tokens"),
+                                "output_tokens": usage_meta.get("completion_tokens"),
+                                "total_tokens": usage_meta.get("total_tokens"),
+                            }
+                        try:
+                            text_out = data["choices"][0]["message"]["content"]
+                            self.circuit_breaker.record_success()
+                            metrics.observe("ai_call", (time.perf_counter() - start_t) * 1000.0)
+                            return text_out
+                        except (KeyError, IndexError) as exc:
+                            self.circuit_breaker.record_failure()
+                            raise HTTPException(
+                                status_code=status.HTTP_502_BAD_GATEWAY,
+                                detail="Unexpected response format from OpenAI API",
+                            ) from exc
+                    else:
+                        raise HTTPException(
+                            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+                            detail=f"AI Provider '{self.provider}' is not supported yet.",
+                        )
+                except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                    metrics.inc("ai_failures_total")
+                    self.circuit_breaker.record_failure()
+                    if attempt < max_attempts - 1:
+                        await asyncio.sleep(0.15 * (2 ** attempt) + random.uniform(0.0, 0.1))
+                        continue
+                    raise
+                except HTTPException:
+                    metrics.inc("ai_failures_total")
+                    raise
+
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="AI provider failed after retries.",
+        )
 
     async def summarize(self, text: str, title: Optional[str] = None) -> SummarizeResponse:
         self._ensure_configured()

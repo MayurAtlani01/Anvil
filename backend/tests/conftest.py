@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 # Set test environment variables before importing app
@@ -21,6 +21,15 @@ from app.db.database import Base, get_db
 from app.main import app
 
 test_engine = create_engine("sqlite:///./test_anvil.db", connect_args={"check_same_thread": False})
+
+
+@event.listens_for(test_engine, "connect")
+def _enable_sqlite_foreign_keys(dbapi_connection, _):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 
@@ -48,6 +57,14 @@ def db_session():
 
 @pytest.fixture
 def client(db_session):
+    from app.services.ai_service import ai_service
+    from app.services.cache_service import curated_library_cache
+    from app.services.rate_limiter import _memory_limiter
+
+    ai_service.reset_circuit_breaker()
+    curated_library_cache.invalidate_all()
+    _memory_limiter.clear()
+
     def override_get_db():
         try:
             yield db_session

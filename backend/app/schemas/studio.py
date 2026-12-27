@@ -30,6 +30,8 @@ class StudioCapabilitiesResponse(BaseModel):
 
 
 class StudioSubjectCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(..., min_length=1, max_length=200)
     code: Optional[str] = Field(None, max_length=64)
     university: Optional[str] = Field(None, max_length=200)
@@ -53,7 +55,9 @@ class StudioSubjectResponse(BaseModel):
 
 
 class StudioResourceMetadataUpdate(BaseModel):
-    subjectId: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+
+    subjectId: Optional[str] = Field(None, max_length=64)
     resourceType: Optional[ResourceType] = None
     university: Optional[str] = Field(None, max_length=200)
     course: Optional[str] = Field(None, max_length=200)
@@ -61,7 +65,7 @@ class StudioResourceMetadataUpdate(BaseModel):
     examYear: Optional[int] = Field(None, ge=1950, le=2100)
     examType: Optional[str] = Field(None, max_length=64)
     paperCode: Optional[str] = Field(None, max_length=64)
-    extractedChapters: Optional[List[str]] = None
+    extractedChapters: Optional[List[str]] = Field(None, max_length=50)
     metadataConfirmed: Optional[bool] = None
 
 
@@ -73,6 +77,8 @@ class StudioResourceResponse(BaseModel):
     filename: str
     mimeType: str = Field("application/pdf", validation_alias="mime_type")
     fileSizeBytes: int = Field(0, validation_alias="file_size_bytes")
+    uploadStatus: str = Field("uploaded", validation_alias="upload_status")
+    scanStatus: str = Field("not_scanned", validation_alias="scan_status")
     resourceType: str = Field("study_material", validation_alias="resource_type")
     university: Optional[str] = None
     course: Optional[str] = None
@@ -92,6 +98,8 @@ class StudioResourceResponse(BaseModel):
 
 
 class SectionPatternSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(..., min_length=1, max_length=120)
     questionCount: int = Field(..., ge=1, le=40)
     marksPerQuestion: int = Field(..., ge=1, le=50)
@@ -99,22 +107,25 @@ class SectionPatternSpec(BaseModel):
 
 
 class MockExamGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: Optional[str] = Field(None, max_length=255)
-    subjectId: Optional[str] = None
+    subjectId: Optional[str] = Field(None, max_length=64)
     subjectName: Optional[str] = Field(None, max_length=200)
-    resourceIds: List[str] = Field(default_factory=list)
+    resourceIds: List[str] = Field(default_factory=list, max_length=20)
     mode: ExamGenMode = "custom_practice"
     totalMarks: int = Field(50, ge=5, le=300)
     durationMinutes: int = Field(90, ge=5, le=360)
     difficulty: ExamDifficulty = "mixed"
     questionCount: int = Field(10, ge=1, le=50)
     questionTypes: List[ExamQuestionType] = Field(
-        default_factory=lambda: ["short_answer", "long_answer", "explain", "compare"]
+        default_factory=lambda: ["short_answer", "long_answer", "explain", "compare"],
+        max_length=8,
     )
-    focusTopics: List[str] = Field(default_factory=list)
+    focusTopics: List[str] = Field(default_factory=list, max_length=30)
     includePyqInspired: bool = True
     confirmCustomScheme: bool = False
-    sectionPattern: Optional[List[SectionPatternSpec]] = None
+    sectionPattern: Optional[List[SectionPatternSpec]] = Field(None, max_length=10)
 
 
 class ProvenanceRef(BaseModel):
@@ -167,32 +178,43 @@ class GeneratedExamResponse(BaseModel):
 
 
 class GeneratedExamQuestionEdit(BaseModel):
-    id: str
-    questionText: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=4, max_length=64)
+    questionText: Optional[str] = Field(None, min_length=5, max_length=5000)
     marks: Optional[int] = Field(None, ge=1, le=100)
-    topic: Optional[str] = None
+    topic: Optional[str] = Field(None, max_length=160)
 
 
 class GeneratedExamUpdateRequest(BaseModel):
-    title: Optional[str] = Field(None, max_length=255)
+    model_config = ConfigDict(extra="forbid")
+
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
     markingSchemeConfirmed: Optional[bool] = None
-    questions: Optional[List[GeneratedExamQuestionEdit]] = None
+    questions: Optional[List[GeneratedExamQuestionEdit]] = Field(None, max_length=50)
 
 
 class ExamAttemptStartRequest(BaseModel):
-    examId: str
+    model_config = ConfigDict(extra="forbid")
+
+    examId: str = Field(..., min_length=4, max_length=64)
     submissionMode: Literal["typed", "handwritten_pdf"] = "typed"
 
 
 class AttemptAnswerItem(BaseModel):
-    questionId: str
-    typedAnswer: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+
+    questionId: str = Field(..., min_length=4, max_length=64)
+    typedAnswer: Optional[str] = Field(None, max_length=25000)
     isMarkedForReview: bool = False
 
 
 class AttemptAnswerSaveRequest(BaseModel):
-    answers: List[AttemptAnswerItem] = Field(default_factory=list)
+    model_config = ConfigDict(extra="forbid")
+
+    answers: List[AttemptAnswerItem] = Field(default_factory=list, max_length=100)
     timeSpentSeconds: Optional[int] = Field(None, ge=0, le=86400)
+    expectedVersion: Optional[int] = Field(None, ge=1)
 
 
 class SubmittedAnswerResponse(BaseModel):
@@ -212,14 +234,36 @@ class SubmittedAnswerResponse(BaseModel):
 
 
 class AnswerMappingItemUpdate(BaseModel):
-    submittedAnswerId: str
-    questionId: Optional[str] = None
-    ocrExtractedText: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+
+    submittedAnswerId: str = Field(..., min_length=4, max_length=64)
+    questionId: Optional[str] = Field(None, max_length=64)
+    ocrExtractedText: Optional[str] = Field(None, max_length=25000)
     needsReview: Optional[bool] = None
 
 
 class AnswerMappingUpdateRequest(BaseModel):
-    mappings: List[AnswerMappingItemUpdate] = Field(default_factory=list)
+    model_config = ConfigDict(extra="forbid")
+
+    mappings: List[AnswerMappingItemUpdate] = Field(default_factory=list, max_length=100)
+
+
+class EvaluationAuditLogResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+    id: str
+    evaluationId: str = Field(validation_alias="evaluation_id")
+    attemptId: str = Field(validation_alias="attempt_id")
+    actorUserId: Optional[str] = Field(None, validation_alias="actor_user_id")
+    actorRole: str = Field(validation_alias="actor_role")
+    action: str
+    previousMarks: Optional[float] = Field(None, validation_alias="previous_marks")
+    newMarks: Optional[float] = Field(None, validation_alias="new_marks")
+    reason: Optional[str] = None
+    aiProvider: Optional[str] = Field(None, validation_alias="ai_provider")
+    aiModel: Optional[str] = Field(None, validation_alias="ai_model")
+    evaluationVersion: int = Field(1, validation_alias="evaluation_version")
+    createdAt: datetime = Field(validation_alias="created_at")
 
 
 class EvaluationResultResponse(BaseModel):
@@ -243,14 +287,19 @@ class EvaluationResultResponse(BaseModel):
     improvementSuggestions: List[str] = Field(default_factory=list, validation_alias="improvement_suggestions")
     rubricBreakdown: List[Dict[str, Any]] = Field(default_factory=list, validation_alias="rubric_breakdown")
     aiDisclaimer: str = Field(validation_alias="ai_disclaimer")
+    aiProvider: Optional[str] = Field(None, validation_alias="ai_provider")
+    aiModel: Optional[str] = Field(None, validation_alias="ai_model")
+    evaluationVersion: int = Field(1, validation_alias="evaluation_version")
     studentOverrideMarks: Optional[float] = Field(None, validation_alias="student_override_marks")
     studentChallengeNote: Optional[str] = Field(None, validation_alias="student_challenge_note")
     evaluatedAt: datetime = Field(validation_alias="evaluated_at")
 
 
 class EvaluationReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     studentOverrideMarks: Optional[float] = Field(None, ge=0, le=300)
-    studentChallengeNote: Optional[str] = Field(None, max_length=2000)
+    studentChallengeNote: Optional[str] = Field(None, min_length=3, max_length=2000)
 
 
 class ExamAttemptResponse(BaseModel):
@@ -261,8 +310,12 @@ class ExamAttemptResponse(BaseModel):
     status: str
     submissionMode: str = Field(validation_alias="submission_mode")
     startedAt: datetime = Field(validation_alias="started_at")
+    durationSeconds: int = Field(3600, validation_alias="duration_seconds")
+    deadlineAt: Optional[datetime] = Field(None, validation_alias="deadline_at")
     submittedAt: Optional[datetime] = Field(None, validation_alias="submitted_at")
     timeSpentSeconds: int = Field(0, validation_alias="time_spent_seconds")
+    version: int = 1
+    lastError: Optional[str] = Field(None, validation_alias="last_error")
     answerSheetFilename: Optional[str] = Field(None, validation_alias="answer_sheet_filename")
     answerSheetPageCount: Optional[int] = Field(None, validation_alias="answer_sheet_page_count")
     totalAwardedMarks: Optional[float] = Field(None, validation_alias="total_awarded_marks")
@@ -271,6 +324,25 @@ class ExamAttemptResponse(BaseModel):
     overallFeedback: Optional[str] = Field(None, validation_alias="overall_feedback")
     answers: List[SubmittedAnswerResponse] = Field(default_factory=list)
     evaluations: List[EvaluationResultResponse] = Field(default_factory=list)
+    auditTrail: List[EvaluationAuditLogResponse] = Field(default_factory=list)
+
+
+class BackgroundJobResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+    id: str
+    workspaceId: str = Field(validation_alias="workspace_id")
+    jobType: str = Field(validation_alias="job_type")
+    status: str
+    progressPct: int = Field(validation_alias="progress_pct")
+    stage: str
+    resultData: Optional[Dict[str, Any]] = Field(None, validation_alias="result_data")
+    errorCode: Optional[str] = Field(None, validation_alias="error_code")
+    errorMessage: Optional[str] = Field(None, validation_alias="error_message")
+    attemptsCount: int = Field(validation_alias="attempts_count")
+    createdAt: datetime = Field(validation_alias="created_at")
+    startedAt: Optional[datetime] = Field(None, validation_alias="started_at")
+    completedAt: Optional[datetime] = Field(None, validation_alias="completed_at")
 
 
 class TopicAnalyticsItem(BaseModel):

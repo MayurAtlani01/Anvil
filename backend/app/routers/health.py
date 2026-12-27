@@ -1,5 +1,13 @@
-from fastapi import APIRouter
+from pathlib import Path
+from typing import Any, Dict, Optional
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
 from app.core.config import settings
+from app.core.observability import metrics
+from app.db.database import get_db
+from app.services.rate_limiter import get_rate_limiter
 
 router = APIRouter(tags=["Health"])
 
@@ -17,3 +25,63 @@ def root():
 @router.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@router.get("/health/live")
+def health_live():
+    return {"status": "alive"}
+
+
+@router.get("/health/ready")
+async def health_ready(db: Session = Depends(get_db)):
+    checks: Dict[str, Any] = {}
+    ready = True
+
+    try:
+        db.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception:
+        checks["database"] = "error"
+        ready = False
+
+    if (settings.RATE_LIMIT_BACKEND or "").lower() == "redis" or settings.REDIS_URL.strip():
+        try:
+            limiter = get_rate_limiter()
+            redis_ok = await limiter.ping()
+            checks["redis"] = "ok" if redis_ok else "unreachable"
+            if not redis_ok and settings.is_production:
+                ready = False
+        except Exception:
+            checks["redis"] = "error"
+            if settings.is_production:
+                ready = False
+    else:
+        checks["redis"] = "not_configured"
+
+    try:
+        storage_dir = Path(settings.LOCAL_STORAGE_DIR).resolve()
+        storage_dir.mkdir(parents=True, exist_ok=True)
+        checks["storage"] = "ok" if storage_dir.exists() else "error"
+    except Exception:
+        checks["storage"] = "error"
+        if settings.STORAGE_BACKEND == "local":
+            ready = False
+
+    payload = {"status": "ready" if ready else "degraded", "checks": checks}
+    if not ready:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=payload)
+    return payload
+
+
+@router.get("/metrics")
+def get_metrics(authorization: Optional[str] = Header(None, alias="Authorization")):
+    if not settings.METRICS_ENABLED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Metrics disabled.")
+    expected = (settings.METRICS_TOKEN or "").strip()
+    if expected or settings.is_production:
+        provided = ""
+        if authorization and authorization.lower().startswith("bearer "):
+            provided = authorization.split(" ", 1)[1].strip()
+        if not expected or provided != expected:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized metrics access.")
+    return Response(content=metrics.render_prometheus(), media_type="text/plain; version=0.0.4")
