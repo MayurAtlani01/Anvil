@@ -1,17 +1,17 @@
 import React, { useState } from 'react';
 import { User, Mail, ArrowRight } from 'lucide-react';
-import { AuthLayout } from '../components/AuthLayout';
+import { ForgeAuthLayout, ForgeButton, ForgeNotice, Mood, passwordMetal } from '../components/ForgeAuthLayout';
 import { AuthInput } from '../components/AuthInput';
 import { PasswordInput } from '../components/PasswordInput';
 import { SocialLogin } from '../components/SocialLogin';
 import {
   validateRegistration,
   ValidationErrors,
-  getAuthSource,
+  loginUser,
   registerUser,
   getOAuthUrl,
 } from '../services/authService';
-import '../auth.css';
+import { extensionQuery, returnToExtension } from '../services/extensionBridge';
 
 interface RegisterPageProps {
   onNavigate: (path: string) => void;
@@ -26,7 +26,20 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const sourceSuffix = getAuthSource() === 'extension' ? '?source=extension' : '';
+  const [mood, setMood] = useState<Mood>('idle');
+  const [anvilId, setAnvilId] = useState('');
+
+  // The first name is hammered out in giant letters while it is typed.
+  const firstName = fullName.trim().split(/\s+/)[0].slice(0, 12).toUpperCase();
+  const stage = anvilId
+    ? { lead: 'This is you.', word: anvilId }
+    : mood === 'bad'
+    ? { lead: 'Hmm.', word: 'NOPE.' }
+    : firstName
+    ? { lead: 'Nice to meet you,', word: `${firstName}.` }
+    : { lead: 'Who’s', word: 'THIS?' };
+
+  const sourceSuffix = extensionQuery();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,15 +54,25 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
     });
     setErrors(nextErrors);
 
-    if (Object.keys(nextErrors).length > 0) return;
+    if (Object.keys(nextErrors).length > 0) {
+      setMood('bad');
+      return;
+    }
 
     setIsSubmitting(true);
     try {
       const user = await registerUser(fullName, email, password);
-      setNotice(`ANVIL ID ${user.anvilId} created! Redirecting to Log In...`);
-      setTimeout(() => onNavigate(`/login${sourceSuffix}`), 800);
+      setAnvilId(user.anvilId);
+      setMood('good');
+      setNotice('Your ANVIL ID is ready. Check your inbox to verify your email.');
+      await loginUser(email, password);
+      // Leave the new ID on screen long enough to be read.
+      await new Promise((resolve) => setTimeout(resolve, 1800));
+      if (await returnToExtension()) return;
+      onNavigate('/account');
     } catch (err: any) {
       setNotice(err?.message || 'Registration failed. Please try again.');
+      setMood('bad');
     } finally {
       setIsSubmitting(false);
     }
@@ -65,17 +88,19 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
   };
 
   return (
-    <AuthLayout
-      headlineTop="Create Your"
-      headlineAccent="ANVIL ID."
+    <ForgeAuthLayout
+      {...stage}
+      mood={mood}
+      passwordStage={passwordMetal(password)}
       headerPrompt="Already have an ANVIL ID?"
       headerActionLabel="Log In"
       onHeaderAction={() => onNavigate(`/login${sourceSuffix}`)}
       onLogoClick={() => onNavigate('/')}
     >
-      <form onSubmit={handleSubmit} noValidate className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-3" onInput={() => setMood('idle')}>
         <AuthInput
           id="register-full-name"
+          className="!h-14 !rounded-2xl !text-base"
           type="text"
           label="Full Name"
           placeholder="Full Name"
@@ -91,6 +116,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
 
         <AuthInput
           id="register-email"
+          className="!h-14 !rounded-2xl !text-base"
           type="email"
           label="Email Address"
           placeholder="Email Address"
@@ -106,6 +132,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
 
         <PasswordInput
           id="register-password"
+          className="!h-14 !rounded-2xl !text-base"
           label="Password"
           placeholder="Password"
           autoComplete="new-password"
@@ -119,6 +146,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
 
         <PasswordInput
           id="register-confirm-password"
+          className="!h-14 !rounded-2xl !text-base"
           label="Confirm Password"
           placeholder="Confirm Password"
           autoComplete="new-password"
@@ -132,26 +160,15 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
           error={errors.confirmPassword}
         />
 
-        {notice && (
-          <div
-            role="status"
-            className="rounded-xl bg-[#1B1B1B] border border-[#2A2A2A] px-4 py-3 text-xs text-[#A7A7A7]"
-          >
-            {notice}
-          </div>
-        )}
+        {notice && <ForgeNotice>{notice}</ForgeNotice>}
 
-        <button
-          type="submit"
-          disabled={isSubmitting}
-          className="w-full h-12 rounded-full bg-[#FF6B5A] hover:bg-[#FF7A6A] active:bg-[#FF5A48] text-[#111111] font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-        >
+        <ForgeButton type="submit" disabled={isSubmitting}>
           <span>Create ANVIL ID</span>
           <ArrowRight className="w-4 h-4" />
-        </button>
+        </ForgeButton>
 
         <SocialLogin onProviderClick={handleSocialClick} disabled={isSubmitting} />
       </form>
-    </AuthLayout>
+    </ForgeAuthLayout>
   );
 };

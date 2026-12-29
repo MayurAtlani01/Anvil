@@ -7,9 +7,13 @@ import { FinalCTA } from './components/FinalCTA';
 import { Footer } from './components/Footer';
 import { GetAnvilModal } from './components/GetAnvilModal';
 import { SearchModal } from './components/SearchModal';
+import { SparkCanvas } from './home/SparkCanvas';
+import './home/home.css';
 import { LoginPage } from './features/auth/pages/LoginPage';
 import { RegisterPage } from './features/auth/pages/RegisterPage';
 import { ForgotPasswordPage } from './features/auth/pages/ForgotPasswordPage';
+import { ResetPasswordPage } from './features/auth/pages/ResetPasswordPage';
+import { VerifyEmailPage } from './features/auth/pages/VerifyEmailPage';
 import { AccountPage } from './features/auth/pages/AccountPage';
 
 export const App: React.FC = () => {
@@ -49,13 +53,6 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, []);
 
-  const handleSeeHowItWorks = () => {
-    const el = document.getElementById('how-it-works');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
   const handleSelectFeatureSection = (targetId: string) => {
     const el = document.getElementById(targetId);
     if (el) {
@@ -77,12 +74,22 @@ export const App: React.FC = () => {
     return <ForgotPasswordPage onNavigate={navigate} />;
   }
 
+  if (normalizedPath === '/reset-password') {
+    return <ResetPasswordPage onNavigate={navigate} />;
+  }
+
+  if (normalizedPath === '/verify-email') {
+    return <VerifyEmailPage onNavigate={navigate} />;
+  }
+
   if (normalizedPath === '/account') {
     return <AccountPage onNavigate={navigate} />;
   }
 
   return (
     <div className="min-h-screen bg-[#111111] text-[#F5F5F5] selection:bg-[#FF6B5A]/25 selection:text-[#FF6B5A] relative">
+      <SparkCanvas />
+
       {/* Top Fixed Header Navbar */}
       <Navbar
         onGetAnvil={() => setIsGetAnvilOpen(true)}
@@ -92,24 +99,10 @@ export const App: React.FC = () => {
 
       {/* Main Page Flow */}
       <main>
-        {/* 1. Hero Section with 3D Browser Mockup & Mascot */}
-        <Hero
-          onGetAnvil={() => setIsGetAnvilOpen(true)}
-          onSeeHowItWorks={handleSeeHowItWorks}
-        />
-
-        {/* 2. Three Modes Section (Reading, Exam, Interview) */}
-        <ThreeModes
-          onSelectMode={(modeId) => handleSelectFeatureSection(modeId)}
-        />
-
-        {/* 3. How It Works (01, 02, 03 Connected Steps) */}
+        <Hero onGetAnvil={() => setIsGetAnvilOpen(true)} />
+        <ThreeModes />
         <HowItWorks />
-
-        {/* 4. Final CTA Section with Card, Mascot, and Stylized Watermark */}
-        <FinalCTA
-          onGetAnvil={() => setIsGetAnvilOpen(true)}
-        />
+        <FinalCTA onGetAnvil={() => setIsGetAnvilOpen(true)} />
       </main>
 
       {/* 5. Minimal Footer */}

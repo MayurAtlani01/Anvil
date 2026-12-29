@@ -11,19 +11,18 @@ export const SocialLogin: React.FC<SocialLoginProps> = ({
 }) => {
   return (
     <div className="space-y-4">
-      <div className="relative flex items-center justify-center">
-        <div className="w-full border-t border-[#2A2A2A]" />
-        <span className="px-3 bg-[#1D1D1D] text-xs text-[#737373] select-none">
-          or
-        </span>
+      <div className="flex items-center gap-3 text-xs text-[#8A8A8A] select-none">
+        <span className="flex-1 border-t border-[#2A2A2A]" />
+        or
+        <span className="flex-1 border-t border-[#2A2A2A]" />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3">
         <button
           type="button"
           disabled={disabled}
           onClick={() => onProviderClick?.('google')}
-          className="h-11 px-4 rounded-full bg-[#1B1B1B] hover:bg-[#222222] border border-[#2A2A2A] text-[#F5F5F5] text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+          className="h-12 px-4 rounded-2xl bg-[#1B1B1B] hover:bg-[#222222] border border-[#2A2A2A] text-[#F5F5F5] text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
         >
           <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
             <path
@@ -43,19 +42,19 @@ export const SocialLogin: React.FC<SocialLoginProps> = ({
               d="M20.8 10.7H12v3.4h5.5c-.3 1.4-1.1 2.5-2.2 3.2l2.9 2.4c1.7-1.6 2.8-3.9 2.8-6.7 0-.8-.1-1.6-.2-2.3z"
             />
           </svg>
-          <span>Continue with Google</span>
+          <span>Google</span>
         </button>
 
         <button
           type="button"
           disabled={disabled}
           onClick={() => onProviderClick?.('github')}
-          className="h-11 px-4 rounded-full bg-[#1B1B1B] hover:bg-[#222222] border border-[#2A2A2A] text-[#F5F5F5] text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+          className="h-12 px-4 rounded-2xl bg-[#1B1B1B] hover:bg-[#222222] border border-[#2A2A2A] text-[#F5F5F5] text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
         >
           <svg className="w-4 h-4 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.9-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.63.07-.62.07-.62 1 .07 1.53 1.05 1.53 1.05.9 1.56 2.35 1.11 2.92.85.09-.66.35-1.11.63-1.36-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05A9.36 9.36 0 0 1 12 6.8c.85 0 1.71.12 2.51.35 1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.6.69.49A10.25 10.25 0 0 0 22 12.23C22 6.58 17.52 2 12 2z" />
           </svg>
-          <span>Continue with GitHub</span>
+          <span>GitHub</span>
         </button>
       </div>
     </div>

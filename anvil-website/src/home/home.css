@@ -1,0 +1,139 @@
+/* Home page: the forge */
+.forge-heat {
+  position: absolute;
+  left: 50%;
+  bottom: -46vh;
+  width: 130vw;
+  height: 90vh;
+  transform: translateX(-50%);
+  background: radial-gradient(ellipse at center, rgba(255, 107, 90, 0.42), rgba(255, 107, 90, 0.1) 42%, transparent 68%);
+  animation: forge-breathe 5s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes forge-breathe {
+  50% { opacity: 0.68; }
+}
+
+.forge-word {
+  --accent: #FF6B5A;
+  display: inline-block;
+  font-weight: 900;
+  line-height: 0.92;
+  letter-spacing: -0.06em;
+  padding-right: 0.06em;
+  white-space: nowrap;
+  background: linear-gradient(180deg, var(--accent) 25%, color-mix(in srgb, var(--accent) 30%, #111111) 82%, #1d1513);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: forge-hit 0.5s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+@keyframes forge-hit {
+  0% { transform: scaleY(0.62) translateY(22%); filter: brightness(2); }
+}
+
+/* Mascot and hammer */
+.forge-anvil {
+  position: relative;
+  display: block;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.forge-anvil:focus-visible { outline: 2px solid #FF6B5A; outline-offset: 8px; border-radius: 24px; }
+.forge-anvil img {
+  width: 100%;
+  display: block;
+  filter: drop-shadow(0 26px 46px rgba(255, 107, 90, 0.45));
+}
+.forge-squash { animation: forge-squash 0.32s; }
+@keyframes forge-squash {
+  35% { transform: scale(1.1, 0.82) translateY(10%); }
+}
+.forge-hammer {
+  position: absolute;
+  width: 110px;
+  height: 110px;
+  margin: -96px 0 0 -30px;
+  opacity: 0;
+  pointer-events: none;
+}
+.forge-hammer svg { width: 100%; height: 100%; transform: rotate(28deg); transform-origin: 52% 94%; }
+.forge-swing { animation: forge-swing 0.3s cubic-bezier(0.3, 0, 0.2, 1); }
+@keyframes forge-swing {
+  0% { transform: rotate(60deg); }
+  35% { transform: rotate(-38deg); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .forge-anvil:hover { cursor: none; }
+  .forge-anvil:hover .forge-hammer { opacity: 1; }
+}
+
+/* Mode panels stack over each other while scrolling */
+.mode-stack { --panel: max(100svh, 640px); position: relative; }
+.mode-panel {
+  position: relative;
+  height: var(--panel);
+  overflow: hidden;
+  background: #111111;
+  border-top: 1px solid #2A2A2A;
+  border-radius: 36px 36px 0 0;
+  box-shadow: 0 -30px 60px rgba(0, 0, 0, 0.6);
+}
+@media (min-height: 640px) {
+  .mode-panel { position: sticky; top: 0; }
+}
+
+/* Exam: formula deck */
+.deck { position: relative; width: min(400px, 78vw); aspect-ratio: 1.45; perspective: 1400px; }
+.deck-card {
+  position: absolute;
+  inset: 0;
+  transition: transform 0.6s cubic-bezier(0.2, 1.2, 0.3, 1), opacity 0.4s;
+  transform-style: preserve-3d;
+}
+.deck-face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px;
+  border-radius: 22px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: #17212A;
+  box-shadow: 0 30px 60px -20px #000;
+  backface-visibility: hidden;
+}
+.deck-back { transform: rotateY(180deg); background: #38BDF8; color: #111111; }
+
+/* Interview: voice wave */
+.wave { display: flex; align-items: center; justify-content: center; gap: 5px; height: 100%; }
+.wave i {
+  flex: 0 0 5px;
+  height: var(--h);
+  border-radius: 99px;
+  background: #34D399;
+  transform: scaleY(0.12);
+  transition: transform 0.4s;
+}
+.wave[data-live='true'] i { animation: wave 0.9s ease-in-out var(--d) infinite alternate; }
+@keyframes wave {
+  from { transform: scaleY(0.15); }
+  to { transform: scaleY(1); }
+}
+
+/* How it works: lines heat up as they reach the middle of the screen */
+.step-line { color: #2E2E2E; transition: color 0.5s, transform 0.5s cubic-bezier(0.2, 1.2, 0.3, 1); }
+.step-line[data-hot='true'] { color: #F5F5F5; transform: translateX(1.5vw); }
+.step-line b { color: #2E2E2E; font-weight: inherit; transition: color 0.5s; }
+.step-line[data-hot='true'] b { color: #FF6B5A; }
+
+@media (prefers-reduced-motion: reduce) {
+  .forge-heat, .forge-word, .forge-squash, .forge-swing, .wave i { animation: none !important; }
+  .deck-card, .step-line, .step-line b, .wave i { transition: none; }
+  .wave[data-live='true'] i { transform: scaleY(0.7); }
+}
+
+/* A mode panel recolours the shared word style */
+.mode-word { --accent: var(--mode); }

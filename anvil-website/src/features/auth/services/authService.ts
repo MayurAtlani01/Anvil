@@ -8,7 +8,6 @@ export interface RegisterFormValues {
 export interface LoginFormValues {
   email: string;
   password: string;
-  rememberMe: boolean;
 }
 
 export interface ValidationErrors {
@@ -34,9 +33,17 @@ export interface ActiveSession {
   device_info?: string;
   created_at: string;
   expires_at: string;
+  is_current: boolean;
 }
 
-const API_BASE = ((import.meta as any).env?.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+// Empty in development: requests go to the Vite proxy on this same origin (see vite.config.ts).
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function validateEmail(email: string): string | undefined {
@@ -84,21 +91,52 @@ export function getAuthSource(): 'extension' | 'web' {
   return params.get('source') === 'extension' ? 'extension' : 'web';
 }
 
-async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...((options.headers as Record<string, string>) || {}),
-    },
-  });
+async function send(path: string, options: RequestInit): Promise<Response> {
+  if (import.meta.env.PROD && !API_BASE) {
+    throw new ApiError('ANVIL ID is not available on this site yet.', 0);
+  }
+  try {
+    return await fetch(`${API_BASE}${path}`, {
+      ...options,
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch {
+    throw new ApiError('Could not reach the ANVIL server. Please try again.', 0);
+  }
+}
 
+let refreshing: Promise<boolean> | null = null;
+
+/**
+ * Renew the session cookies. Refresh tokens are single-use, so this runs once at a time per tab,
+ * and a browser-wide lock keeps other tabs from spending the same token.
+ */
+function refreshSession(): Promise<boolean> {
+  const renew = async () => {
+    // Another tab may have renewed the cookies while this one waited for the lock.
+    if ((await send('/api/auth/me', {})).ok) return true;
+    return (await send('/api/auth/refresh', { method: 'POST', body: JSON.stringify({ platform: 'website' }) })).ok;
+  };
+  refreshing ??= (navigator.locks ? navigator.locks.request('anvil-refresh', renew) : renew())
+    .then(Boolean)
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+}
+
+async function apiRequest<T>(path: string, options: RequestInit = {}, needsSession = false): Promise<T> {
+  let res = await send(path, options);
+  if (res.status === 401 && needsSession && (await refreshSession())) {
+    res = await send(path, options);
+  }
   if (res.status === 204) return null as T;
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.detail || `Request failed (${res.status})`);
+    const detail = typeof data?.detail === 'string' ? data.detail : `Request failed (${res.status})`;
+    throw new ApiError(needsSession && res.status === 401 ? 'Please log in to continue.' : detail, res.status);
   }
   return data as T;
 }
@@ -123,7 +161,7 @@ export async function loginUser(email: string, password: string): Promise<{ user
 }
 
 export async function getCurrentUser(): Promise<AnvilUser> {
-  return apiRequest<AnvilUser>('/api/auth/me');
+  return apiRequest<AnvilUser>('/api/auth/me', {}, true);
 }
 
 export async function logoutUser(): Promise<void> {
@@ -131,11 +169,25 @@ export async function logoutUser(): Promise<void> {
 }
 
 export async function logoutAllSessions(): Promise<void> {
-  await apiRequest<void>('/api/auth/logout-all', { method: 'POST' });
+  await apiRequest<void>('/api/auth/logout-all', { method: 'POST' }, true);
 }
 
 export async function listActiveSessions(): Promise<ActiveSession[]> {
-  return apiRequest<ActiveSession[]>('/api/auth/sessions');
+  return apiRequest<ActiveSession[]>('/api/auth/sessions', {}, true);
+}
+
+export interface LibraryCounts {
+  highlights: number;
+  flashcards: number;
+  notes: number;
+}
+
+export async function getLibraryCounts(): Promise<LibraryCounts> {
+  const count = async (path: string) => (await apiRequest<unknown[]>(path, {}, true)).length;
+  const [highlights, flashcards, notes] = await Promise.all(
+    ['/api/annotations', '/api/flashcards', '/api/notes'].map(count)
+  );
+  return { highlights, flashcards, notes };
 }
 
 export async function forgotPassword(email: string): Promise<{ message: string }> {
@@ -158,10 +210,26 @@ export async function authorizeExtension(params: {
   code_challenge: string;
   state: string;
 }): Promise<{ code: string; state: string; redirect_uri: string }> {
-  return apiRequest('/api/auth/authorize', {
-    method: 'POST',
-    body: JSON.stringify({ ...params, code_challenge_method: 'S256' }),
-  });
+  return apiRequest(
+    '/api/auth/authorize',
+    { method: 'POST', body: JSON.stringify({ ...params, code_challenge_method: 'S256' }) },
+    true
+  );
+}
+
+export async function verifyEmail(token: string): Promise<void> {
+  await apiRequest('/api/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) });
+}
+
+export async function resendVerification(email: string): Promise<{ message: string }> {
+  return apiRequest('/api/auth/resend-verification', { method: 'POST', body: JSON.stringify({ email }) });
+}
+
+/** Read a one-time token from an emailed link (#token=...) and remove it from the address bar. */
+export function takeTokenFromUrl(): string {
+  const token = new URLSearchParams(window.location.hash.slice(1)).get('token') || '';
+  if (token) window.history.replaceState({}, '', window.location.pathname + window.location.search);
+  return token;
 }
 
 export async function getOAuthUrl(provider: 'google' | 'github'): Promise<{ url: string; state: string }> {
