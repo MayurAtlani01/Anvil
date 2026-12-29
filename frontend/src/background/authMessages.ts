@@ -1,5 +1,6 @@
 /** Connects the auth session to extension pages, content scripts and the ANVIL website. */
 import { API_CONFIG_KEY, EndpointConfig } from '@/config/endpoints';
+import { createAccountData } from './accountData';
 import { AnvilProfile, createAuthSession } from './authSession';
 import { tokenVault } from './tokenVault';
 
@@ -7,11 +8,14 @@ const PROFILE_KEY = 'anvil_user_profile';
 /** Tokens stored by earlier versions, where content scripts could read them. */
 const LEGACY_TOKEN_KEYS = ['anvil_auth_token', 'anvil_refresh_token'];
 
+const accountData = createAccountData(chrome.storage.local);
+
 const session = createAuthSession({
   vault: tokenVault,
   getConfig: async () => ((await chrome.storage.local.get(API_CONFIG_KEY))[API_CONFIG_KEY] as EndpointConfig) || {},
   setProfile: (profile) =>
     profile ? chrome.storage.local.set({ [PROFILE_KEY]: profile }) : chrome.storage.local.remove(PROFILE_KEY),
+  switchData: (accountId) => accountData.switchTo(accountId),
   getRedirectUrl: () => chrome.identity.getRedirectURL('anvil-auth'),
   launchWebAuthFlow: (url) => chrome.identity.launchWebAuthFlow({ url, interactive: true }),
   fetch: (...args) => fetch(...args),
@@ -31,8 +35,12 @@ async function removeStaleState(): Promise<void> {
 
 export function registerAuthMessages(): void {
   removeStaleState().catch((err) => console.debug('[Anvil Auth] cleanup failed:', err));
+  getAuthState()
+    .then(({ profile }) => accountData.start(profile?.id ?? null))
+    .catch((err) => console.debug('[Anvil Auth] account data failed:', err));
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id) return false;
     const reply = (work: Promise<unknown>) => {
       work.then(sendResponse, (err) => sendResponse({ success: false, ok: false, error: String(err?.message || err) }));
       return true;
@@ -53,7 +61,8 @@ export function registerAuthMessages(): void {
 
   // Website-initiated activation. Chrome only delivers messages from `externally_connectable`
   // origins, and no token is ever sent back: the extension runs its own PKCE flow.
-  chrome.runtime.onMessageExternal?.addListener((message, _sender, sendResponse) => {
+  chrome.runtime.onMessageExternal?.addListener((message, sender, sendResponse) => {
+    if (sender.id || !sender.tab) return false; // only websites, never another extension
     if (message?.type === 'ANVIL_EXTENSION_STATUS') {
       getAuthState().then(
         ({ signedIn, profile }) => sendResponse({ installed: true, signedIn, anvilId: profile?.anvilId }),

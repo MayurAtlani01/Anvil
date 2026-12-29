@@ -1095,6 +1095,8 @@ export const ExamStudioPage: React.FC = () => {
           ) : (
             <Title lead="Written on" word="paper?">
               Scan all pages into one PDF, up to 40 pages.
+              {activeAttempt?.deadlineAt &&
+                ` Upload it by ${new Date(activeAttempt.deadlineAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`}
             </Title>
           )}
 

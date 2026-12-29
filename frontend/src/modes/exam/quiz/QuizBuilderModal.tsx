@@ -4,6 +4,7 @@ import { Button, IconButton, fieldClass, labelClass } from '@/panel/ui';
 import { Modal } from '@/components/Modal';
 import { DifficultyLevel, ExamQuiz, ExamQuizQuestion, ExamQuizQuestionType, SyllabusSubject } from '@/types';
 import { ExamAIError, generateExamQuiz } from '@/services/api/examAi';
+import { keepFilledOptions } from '@/utils/quizOptions';
 import { suggestSyllabusMatch } from '../utils/syllabusMatcher';
 import { SyllabusSuggestionBanner } from '../components/SyllabusSuggestionBanner';
 
@@ -208,15 +209,13 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
   const buildValidQuiz = (): ExamQuiz | null => {
     const cleanedQuestions = questions
       .map((q) => {
-        const opts = q.options.map((o) => o.trim()).filter(Boolean);
-        if (!q.questionText.trim() || opts.length < 2) return null;
-        const safeIdx =
-          q.correctOptionIndex >= 0 && q.correctOptionIndex < opts.length ? q.correctOptionIndex : 0;
+        const { options: opts, correctOptionIndex } = keepFilledOptions(q.options, q.correctOptionIndex);
+        if (!q.questionText.trim() || opts.length < 2 || correctOptionIndex === null) return null;
         return {
           ...q,
           questionText: q.questionText.trim(),
           options: opts,
-          correctOptionIndex: safeIdx,
+          correctOptionIndex,
           explanation: q.explanation.trim(),
         };
       })
@@ -244,7 +243,13 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
     };
   };
 
-  const canSave = Boolean(buildValidQuiz()) && !isSaving;
+  // The option marked as right was left blank: saving would mark another one as right
+  const lacksAnswer = (q: ExamQuizQuestion) => {
+    const kept = keepFilledOptions(q.options, q.correctOptionIndex);
+    return Boolean(q.questionText.trim()) && kept.options.length >= 2 && kept.correctOptionIndex === null;
+  };
+
+  const canSave = Boolean(buildValidQuiz()) && !questions.some(lacksAnswer) && !isSaving;
 
   const save = async (startNow: boolean) => {
     const quiz = buildValidQuiz();
@@ -463,6 +468,12 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
                       </div>
                     ))}
                   </div>
+
+                  {lacksAnswer(q) && (
+                    <p role="alert" className="text-sm font-bold text-accent">
+                      Pick the right answer.
+                    </p>
+                  )}
 
                   <textarea
                     rows={2}

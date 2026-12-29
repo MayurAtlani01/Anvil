@@ -921,6 +921,38 @@ function ContentApp() {
 const contentMountController = createContentMountController();
 let domListenersAttached = false;
 let bodyWaitObserver: MutationObserver | null = null;
+let hostObserver: MutationObserver | null = null;
+
+/**
+ * Some pages replace their whole body after loading, which would take the button away with it.
+ * Put it back, unless a newer version of the extension has already placed its own.
+ */
+function keepHostOnPage(host: HTMLElement) {
+  hostObserver?.disconnect();
+  let returns = 0;
+  const observer = new MutationObserver(() => {
+    if (host.isConnected) return;
+    const replaced = document.getElementById(SHADOW_HOST_ID) !== null;
+    // A page that keeps removing it wins, so the two never fight forever.
+    if (replaced || !chrome.runtime?.id || returns >= 50) {
+      observer.disconnect();
+      contentMountController.unmountAll();
+      return;
+    }
+    if (!document.body) return;
+    returns += 1;
+    document.body.appendChild(host);
+    watch();
+  });
+  const watch = () => {
+    observer.disconnect();
+    observer.observe(document, { childList: true });
+    observer.observe(document.documentElement, { childList: true });
+    observer.observe(document.body, { childList: true });
+  };
+  watch();
+  hostObserver = observer;
+}
 
 // Mount Shadow DOM container cleanly without leaking duplicate React roots or observers
 function initContentScript() {
@@ -974,6 +1006,7 @@ function initContentScript() {
   contentMountController.mount({
     unmount: () => reactRoot.unmount(),
   });
+  keepHostOnPage(host);
   console.log('[Anvil Content] Successfully mounted Reading Mode to document.body');
 }
 

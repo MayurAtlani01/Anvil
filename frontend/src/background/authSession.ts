@@ -54,6 +54,8 @@ export interface AuthSessionDeps {
   getConfig(): Promise<EndpointConfig>;
   /** Non-secret profile shown by the UI. null = signed out. */
   setProfile(profile: AnvilProfile | null): Promise<void>;
+  /** Brings in the study data of this account. null = nobody's, after signing out. */
+  switchData(accountId: string | null): Promise<void>;
   getRedirectUrl(): string;
   launchWebAuthFlow(url: string): Promise<string | undefined>;
   fetch: typeof fetch;
@@ -106,6 +108,8 @@ export function createAuthSession(deps: AuthSessionDeps) {
       accessToken: tokens.access_token,
       expiresAt: deps.now() + tokens.expires_in * 1000,
     });
+    // Before the profile: pages load data as soon as they see who is signed in.
+    await deps.switchData(tokens.user.id);
     await deps.setProfile(tokens.user);
   }
 
@@ -311,6 +315,8 @@ export function createAuthSession(deps: AuthSessionDeps) {
   async function signOut(): Promise<void> {
     const session = await deps.vault.getRefresh();
     await endLocalSession();
+    // Not when a session merely expires: the same person usually signs in again.
+    await deps.switchData(null);
     if (session) await revoke(session.backendUrl, session.refreshToken);
   }
 

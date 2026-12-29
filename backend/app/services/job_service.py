@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -16,8 +16,30 @@ from app.services.exam_studio_service import (
 )
 
 
+WORKER_ALIVE_KEY = "anvil:studio:worker-alive"
+JOB_ABANDONED_AFTER = timedelta(minutes=15)
+
+
+def fail_abandoned_job(db: Session, job: BackgroundJob) -> None:
+    """A job nobody finished would wait forever; as failed it can be retried."""
+    since = job.started_at or job.created_at
+    if job.status not in ("queued", "running") or not since:
+        return
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - since < JOB_ABANDONED_AFTER:
+        return
+    job.status = "failed"
+    job.stage = "Failed"
+    job.error_code = "JOB_ABANDONED"
+    job.error_message = "This took too long and was stopped. Please try again."
+    job.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(job)
+
+
 async def push_job_to_redis_queue(job_id: str) -> bool:
-    """Enqueue a job ID onto Redis list when REDIS_URL is configured (for standalone ARQ/worker processes)."""
+    """Give the job to the standalone worker. False when no worker is running to pick it up."""
     if not settings.REDIS_URL.strip():
         return False
     try:
@@ -25,6 +47,8 @@ async def push_job_to_redis_queue(job_id: str) -> bool:
 
         client = aioredis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=2.0)
         try:
+            if not await client.exists(WORKER_ALIVE_KEY):
+                return False
             await client.rpush("anvil:studio:jobs", job_id)
             return True
         finally:
@@ -66,8 +90,18 @@ async def execute_background_job(db: Session, job_id: str, request_id: Optional[
     if job.status in ("completed", "cancelled"):
         return job
 
-    job.status = "running"
-    job.started_at = job.started_at or datetime.now(timezone.utc)
+    # Taken in one step, so the same job never runs twice at once.
+    taken = (
+        db.query(BackgroundJob)
+        .filter(BackgroundJob.id == job_id, BackgroundJob.status.in_(["queued", "failed"]))
+        .update({BackgroundJob.status: "running"}, synchronize_session=False)
+    )
+    db.commit()
+    db.refresh(job)
+    if not taken:
+        return job
+
+    job.started_at = datetime.now(timezone.utc)
     job.attempts_count = (job.attempts_count or 0) + 1
     job.progress_pct = 15
     job.stage = "Validating job inputs"

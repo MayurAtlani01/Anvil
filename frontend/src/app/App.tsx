@@ -7,6 +7,7 @@ import { SidePanelShell } from '@/components/SidePanelShell';
 import { PopupShell } from '@/components/PopupShell';
 import { ToastContainer } from '@/components/Toast';
 import { useThemeStore } from '@/store/useThemeStore';
+import { DATA_OWNER_KEY } from '@/config/accountKeys';
 
 interface AppProps {
   surface: SurfaceType;
@@ -64,6 +65,12 @@ export const App: React.FC<AppProps> = ({ surface }) => {
     });
 
     const handleStorageChange = (changes: { [key: string]: chrome.storage.StorageChange }) => {
+      const owner = changes[DATA_OWNER_KEY];
+      if (owner?.oldValue && owner.oldValue !== owner.newValue) {
+        // Nothing of the previous account may stay in memory, or be saved into the new one
+        window.location.reload();
+        return;
+      }
       if (changes.anvil_active_mode?.newValue?.mode) {
         const nextActive = changes.anvil_active_mode.newValue as { mode: any; subView?: string };
         setMode(nextActive.mode, nextActive.subView);

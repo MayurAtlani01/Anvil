@@ -12,7 +12,7 @@ from typing import Optional
 from app.core.config import settings
 from app.core.observability import configure_logging
 from app.db.database import SessionLocal
-from app.services.job_service import execute_background_job
+from app.services.job_service import WORKER_ALIVE_KEY, execute_background_job
 
 configure_logging()
 logger = logging.getLogger("anvil.worker")
@@ -26,6 +26,17 @@ async def worker_loop(stop_event: Optional[asyncio.Event] = None) -> None:
 
     client = aioredis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=5.0)
     logger.info("Studio background worker connected to Redis queue 'anvil:studio:jobs'.")
+
+    async def announce() -> None:
+        # Jobs are only queued while this is fresh; otherwise the web server does them itself.
+        while True:
+            try:
+                await client.set(WORKER_ALIVE_KEY, "1", ex=30)
+            except Exception as exc:
+                logger.warning("Worker could not announce itself (%s)", type(exc).__name__)
+            await asyncio.sleep(10)
+
+    alive = asyncio.create_task(announce())
     try:
         while stop_event is None or not stop_event.is_set():
             item = await client.blpop("anvil:studio:jobs", timeout=2)
@@ -41,6 +52,8 @@ async def worker_loop(stop_event: Optional[asyncio.Event] = None) -> None:
             finally:
                 db.close()
     finally:
+        alive.cancel()
+        await client.delete(WORKER_ALIVE_KEY)
         await client.aclose()
 
 

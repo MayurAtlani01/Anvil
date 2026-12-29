@@ -968,14 +968,19 @@ class AIService:
             for q in raw_questions:
                 if not isinstance(q, dict):
                     continue
-                opts = [str(o).strip() for o in (q.get("options") or []) if str(o).strip()]
+                raw_opts = [str(o if o is not None else "").strip() for o in (q.get("options") or [])]
+                opts = [o for o in raw_opts if o]
                 if len(opts) < 2:
                     continue
                 if "correctOptionIndex" not in q:
                     raise ValueError("Missing correctOptionIndex from AI")
                 idx = q.get("correctOptionIndex")
-                if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0 or idx >= len(opts):
+                if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0 or idx >= len(raw_opts):
                     raise ValueError("Invalid correctOptionIndex from AI")
+                if not raw_opts[idx]:
+                    raise ValueError("The option marked correct is blank")
+                # Blank options are dropped, so the correct one moves up by the blanks before it.
+                idx = sum(1 for o in raw_opts[:idx] if o)
                 sanitized_questions.append({
                     "questionText": str(q.get("questionText", "")).strip(),
                     "options": opts[:6],

@@ -76,7 +76,12 @@ from app.services.idempotency_service import (
     complete_idempotent_operation,
     fail_idempotent_operation,
 )
-from app.services.job_service import create_background_job, execute_background_job, push_job_to_redis_queue
+from app.services.job_service import (
+    create_background_job,
+    execute_background_job,
+    fail_abandoned_job,
+    push_job_to_redis_queue,
+)
 from app.services.pyq_parser import extract_pdf_pages_pypdf
 from app.services.rate_limiter import extract_client_ip, rate_limit
 from app.services.upload_service import UploadTicket, create_ticket, read_upload
@@ -84,6 +89,8 @@ from app.services.upload_service import UploadTicket, create_ticket, read_upload
 router = APIRouter(prefix="/api/studio", tags=["AI Exam Studio (Web)"])
 
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{4,80}$")
+
+EVALUATION_ABANDONED_AFTER = timedelta(minutes=15)
 
 # Strict state machine transitions for ExamAttempt
 ALLOWED_ATTEMPT_TRANSITIONS = {
@@ -109,6 +116,29 @@ def _validate_resource_id(value: str, label: str = "ID") -> str:
     return clean
 
 
+def _lock_attempt(db: Session, attempt_id: str, workspace_id: str) -> ExamAttempt:
+    """The attempt as it is right now, locked until the next commit so nothing changes it in between."""
+    query = db.query(ExamAttempt).filter(ExamAttempt.id == attempt_id, ExamAttempt.workspace_id == workspace_id)
+    if db.bind and db.bind.dialect.name != "sqlite":
+        query = query.with_for_update()
+    attempt = query.populate_existing().first()
+    if not attempt:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam attempt not found.")
+    return attempt
+
+
+def _ensure_answer_sheet_allowed(attempt: ExamAttempt) -> None:
+    """An answer sheet may be added until answers are submitted, or replaced while it is being reviewed."""
+    allowed = {"created", "in_progress", "handwritten_uploaded", "mapping_review"}
+    if attempt.submission_mode == "handwritten_pdf":
+        allowed.add("evaluation_failed")
+    if attempt.status not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot replace answer sheet when attempt is '{attempt.status}'.",
+        )
+
+
 def _ensure_transition(attempt: ExamAttempt, target_status: str) -> None:
     allowed = ALLOWED_ATTEMPT_TRANSITIONS.get(attempt.status, set())
     if target_status not in allowed:
@@ -119,7 +149,7 @@ def _ensure_transition(attempt: ExamAttempt, target_status: str) -> None:
 
 
 def _ensure_deadline_allows_mutation(attempt: ExamAttempt) -> None:
-    """Enforce server-authoritative deadline + grace period for typed attempt answers & submission."""
+    """The server decides when time is over, for typed answers and for answer sheets."""
     if not attempt.deadline_at:
         return
     deadline = attempt.deadline_at
@@ -129,7 +159,7 @@ def _ensure_deadline_allows_mutation(attempt: ExamAttempt) -> None:
     if datetime.now(timezone.utc) > cutoff:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Authoritative exam deadline and grace window have expired.",
+            detail="Time is over for this exam. Start it again to give new answers.",
         )
 
 
@@ -951,7 +981,9 @@ def start_exam_attempt(
 
     now = datetime.now(timezone.utc)
     duration_sec = max(60, int(exam.duration_minutes) * 60)
-    deadline_at = now + timedelta(seconds=duration_sec) if body.submissionMode == "typed" else None
+    deadline_at = now + timedelta(seconds=duration_sec)
+    if body.submissionMode == "handwritten_pdf":
+        deadline_at += timedelta(minutes=max(0, settings.EXAM_SCAN_UPLOAD_MINUTES))
 
     attempt = ExamAttempt(
         workspace_id=auth.workspace_id,
@@ -1216,11 +1248,10 @@ async def upload_handwritten_answer_sheet(
     if not attempt:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam attempt not found.")
 
-    if attempt.status in ("submitted", "evaluating", "evaluated", "needs_review"):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Cannot replace answer sheet when attempt is '{attempt.status}'.",
-        )
+    _ensure_answer_sheet_allowed(attempt)
+    # Checked when the upload arrives: reading the sheet may take longer than the time that was left.
+    _ensure_deadline_allows_mutation(attempt)
+    version_at_upload = attempt.version or 1
 
     questions = (
         db.query(GeneratedExamQuestion)
@@ -1280,12 +1311,19 @@ async def upload_handwritten_answer_sheet(
         _discard_upload(db, direct_key)
         raise
 
-    replaced_key = attempt.answer_sheet_storage_key
     storage_key = direct_key or await run_in_threadpool(
         get_file_storage().save_pdf, auth.workspace_id, "answer_sheets", raw_bytes
     )
 
     try:
+        attempt = _lock_attempt(db, aid, auth.workspace_id)
+        _ensure_answer_sheet_allowed(attempt)
+        if (attempt.version or 1) != version_at_upload:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This attempt changed while your answer sheet was being read. Please upload it again.",
+            )
+        replaced_key = attempt.answer_sheet_storage_key
         existing_rows = db.query(SubmittedAnswer).filter(SubmittedAnswer.attempt_id == attempt.id).all()
         typed_by_qid = {}
         for row in existing_rows:
@@ -1376,15 +1414,14 @@ def update_answer_mappings(
     db: Session = Depends(get_db),
 ):
     aid = _validate_resource_id(attempt_id, "attemptId")
-    attempt = (
-        db.query(ExamAttempt)
-        .filter(ExamAttempt.id == aid, ExamAttempt.workspace_id == auth.workspace_id)
-        .first()
-    )
-    if not attempt:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam attempt not found.")
+    attempt = _lock_attempt(db, aid, auth.workspace_id)
 
-    if attempt.status in ("evaluating", "evaluated"):
+    # Only the text read from an answer sheet can be corrected. Typed answers are final once submitted.
+    if attempt.submission_mode != "handwritten_pdf" or attempt.status not in (
+        "handwritten_uploaded",
+        "mapping_review",
+        "evaluation_failed",
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Cannot remap answers when attempt is '{attempt.status}'.",
@@ -1445,6 +1482,57 @@ async def execute_attempt_evaluation(
         .order_by(GeneratedExamQuestion.order_index.asc())
         .all()
     )
+    previous_status = _claim_for_evaluation(db, attempt)
+    try:
+        return await _evaluate_claimed_attempt(db, attempt, questions, user_id, request_id, client_ip_hash)
+    except Exception:
+        db.rollback()
+        # Nothing was checked (for example the AI limit was reached), so the attempt can be tried again.
+        db.query(ExamAttempt).filter(ExamAttempt.id == attempt.id, ExamAttempt.status == "evaluating").update(
+            {ExamAttempt.status: previous_status}, synchronize_session=False
+        )
+        db.commit()
+        raise
+
+
+def _claim_for_evaluation(db: Session, attempt: ExamAttempt) -> str:
+    """Mark the attempt as being checked. Of several requests at once, exactly one succeeds."""
+    seen = attempt.status
+    conditions = [ExamAttempt.id == attempt.id, ExamAttempt.status == seen]
+    if seen == "evaluating":
+        # Left behind by a server that stopped halfway: after a while, checking may start again.
+        conditions.append(ExamAttempt.updated_at < datetime.now(timezone.utc) - EVALUATION_ABANDONED_AFTER)
+        seen = "evaluation_failed"
+    else:
+        _ensure_transition(attempt, "evaluating")
+    claimed = (
+        db.query(ExamAttempt)
+        .filter(*conditions)
+        .update(
+            {
+                ExamAttempt.status: "evaluating",
+                ExamAttempt.last_error: None,
+                ExamAttempt.version: ExamAttempt.version + 1,
+                ExamAttempt.updated_at: datetime.now(timezone.utc),
+            },
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    if not claimed:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This attempt is already being checked.")
+    db.refresh(attempt)
+    return seen
+
+
+async def _evaluate_claimed_attempt(
+    db: Session,
+    attempt: ExamAttempt,
+    questions: List[GeneratedExamQuestion],
+    user_id: Optional[str],
+    request_id: Optional[str],
+    client_ip_hash: Optional[str],
+) -> ExamAttemptResponse:
     answers = db.query(SubmittedAnswer).filter(SubmittedAnswer.attempt_id == attempt.id).all()
 
     unmapped_review = [a for a in answers if a.needs_review and a.question_id is None]
@@ -1453,8 +1541,6 @@ async def execute_attempt_evaluation(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Some extracted handwritten answers are not mapped to a question yet. Please review and assign them first.",
         )
-
-    _ensure_transition(attempt, "evaluating")
 
     ledger = reserve_ai_quota(
         db=db,
@@ -1466,10 +1552,6 @@ async def execute_attempt_evaluation(
         client_ip_hash=client_ip_hash,
         request_id=request_id,
     )
-
-    attempt.status = "evaluating"
-    attempt.last_error = None
-    db.commit()
 
     grouped_answers: Dict[str, List[SubmittedAnswer]] = {}
     for ans in answers:
@@ -1493,7 +1575,9 @@ async def execute_attempt_evaluation(
             combined_parts = []
             primary_ans_id = mapped[0].id if mapped else None
             for item in mapped:
-                text_piece = (item.ocr_extracted_text or item.typed_answer or "").strip()
+                # In a typed exam only what the student typed counts.
+                read_text = None if attempt.submission_mode == "typed" else item.ocr_extracted_text
+                text_piece = (read_text or item.typed_answer or "").strip()
                 if text_piece:
                     combined_parts.append(text_piece)
             combined_text = "\n\n".join(combined_parts).strip()
@@ -1809,6 +1893,19 @@ async def _run_job_with_own_session(job_id: str, req_id: str) -> None:
         db.close()
 
 
+async def _start_job(db: Session, job: BackgroundJob, background_tasks: BackgroundTasks) -> BackgroundJob:
+    """Hand the job to a running worker, or do it here when there is none."""
+    if await push_job_to_redis_queue(job.id):
+        return job
+    if settings.VERCEL == "1":
+        # Vercel may pause the process after the response, so the work has to finish first.
+        await _run_job_with_own_session(job.id, request_id_ctx.get("-"))
+        db.refresh(job)
+    else:
+        background_tasks.add_task(_run_job_with_own_session, job.id, request_id_ctx.get("-"))
+    return job
+
+
 @router.post(
     "/jobs/exams/generate",
     response_model=BackgroundJobResponse,
@@ -1835,10 +1932,7 @@ async def enqueue_mock_exam_job(
         job_type="mock_generate",
         payload=body.model_dump(),
     )
-    enqueued_redis = await push_job_to_redis_queue(job.id)
-    if not enqueued_redis:
-        background_tasks.add_task(_run_job_with_own_session, job.id, request_id_ctx.get("-"))
-    return job
+    return await _start_job(db, job, background_tasks)
 
 
 @router.post(
@@ -1869,10 +1963,7 @@ async def enqueue_evaluate_attempt_job(
         job_type="evaluate",
         payload={"attemptId": aid},
     )
-    enqueued_redis = await push_job_to_redis_queue(job.id)
-    if not enqueued_redis:
-        background_tasks.add_task(_run_job_with_own_session, job.id, request_id_ctx.get("-"))
-    return job
+    return await _start_job(db, job, background_tasks)
 
 
 @router.get("/jobs/{job_id}", response_model=BackgroundJobResponse, dependencies=[Depends(rate_limit("read"))])
@@ -1889,6 +1980,7 @@ def get_job_status(
     )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    fail_abandoned_job(db, job)
     return job
 
 
@@ -1907,21 +1999,20 @@ async def retry_job(
     )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    fail_abandoned_job(db, job)
     if job.status not in ("failed", "cancelled"):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Cannot retry job in status '{job.status}'.")
     if job.attempts_count >= job.max_attempts:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Maximum job retry limit reached.")
     job.status = "queued"
     job.stage = "Re-queued for retry"
+    job.started_at = datetime.now(timezone.utc)
     job.error_code = None
     job.error_message = None
     db.commit()
     db.refresh(job)
 
-    enqueued_redis = await push_job_to_redis_queue(job.id)
-    if not enqueued_redis:
-        background_tasks.add_task(_run_job_with_own_session, job.id, request_id_ctx.get("-"))
-    return job
+    return await _start_job(db, job, background_tasks)
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=BackgroundJobResponse, dependencies=[Depends(rate_limit("read"))])

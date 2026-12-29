@@ -31,6 +31,12 @@ function getLocalStorage(): Storage | null {
   }
 }
 
+/** Earlier versions also copied everything here. */
+if (isStorageAvailable()) {
+  const page = getLocalStorage();
+  if (page) Object.keys(page).forEach((key) => key.startsWith('anvil_anvil_') && page.removeItem(key));
+}
+
 export const storage = {
   async get<T>(key: string, defaultValue: T): Promise<T> {
     if (isStorageAvailable()) {
@@ -105,9 +111,9 @@ export const storage = {
       });
     }
 
-    // Web / local fallback
+    // Web / local fallback. With chrome.storage it would be a second copy that no account switch clears.
     try {
-      getLocalStorage()?.setItem(`anvil_${key}`, JSON.stringify(value));
+      if (!isStorageAvailable()) getLocalStorage()?.setItem(`anvil_${key}`, JSON.stringify(value));
     } catch (err: any) {
       if (isStorageQuotaError(err?.name) || isStorageQuotaError(err?.message)) {
         throw new Error(`Browser local storage quota exceeded while saving "${key}".`);

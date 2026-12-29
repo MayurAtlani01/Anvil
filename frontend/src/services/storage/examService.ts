@@ -1,3 +1,4 @@
+import { keepFilledOptions } from '@/utils/quizOptions';
 import { ExamService, FormulaFilter, PyqFilter } from '../api/exam';
 import {
   ExamBankQuestion,
@@ -192,18 +193,13 @@ function normalizeQuizzes(raw: unknown): ExamQuiz[] {
     rawQs.forEach((rq, idx) => {
       if (!rq || typeof rq !== 'object') return;
       const itemQ = rq as Partial<ExamQuizQuestion>;
-      const opts = Array.isArray(itemQ.options)
-        ? itemQ.options.filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
-        : [];
-      if (typeof itemQ.questionText !== 'string' || !itemQ.questionText.trim() || opts.length < 2) {
+      const { options: opts, correctOptionIndex: correctIdx } = keepFilledOptions(
+        Array.isArray(itemQ.options) ? itemQ.options : [],
+        itemQ.correctOptionIndex,
+      );
+      if (typeof itemQ.questionText !== 'string' || !itemQ.questionText.trim() || opts.length < 2 || correctIdx === null) {
         return;
       }
-      const correctIdx =
-        typeof itemQ.correctOptionIndex === 'number' &&
-        itemQ.correctOptionIndex >= 0 &&
-        itemQ.correctOptionIndex < opts.length
-          ? itemQ.correctOptionIndex
-          : 0;
       questions.push({
         id: typeof itemQ.id === 'string' && itemQ.id ? itemQ.id : `qq_${idx}`,
         questionText: itemQ.questionText.trim(),

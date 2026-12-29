@@ -58,6 +58,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onConnect) {
 
 // Register Context Menu Items on extension installation
 chrome.runtime.onInstalled.addListener(() => {
+  void injectIntoOpenTabs();
   reconcilePomodoroState().catch(() => {});
   if (chrome.contextMenus) {
     chrome.contextMenus.removeAll(() => {
@@ -220,6 +221,19 @@ async function injectContentScript(tabId: number) {
   }
 }
 
+/**
+ * Chrome adds the button only to pages opened after an install or update. Tabs that were already
+ * open would show nothing, or an old button that no longer works, until they are refreshed.
+ */
+async function injectIntoOpenTabs() {
+  const excluded = chrome.runtime.getManifest().content_scripts?.[0]?.exclude_matches ?? [];
+  const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+  for (const tab of tabs) {
+    const isExcluded = excluded.some((pattern) => tab.url?.startsWith(pattern.replace(/\*$/, '')));
+    if (tab.id && !tab.discarded && !isExcluded) await injectContentScript(tab.id);
+  }
+}
+
 async function broadcastModeToAllTabs(mode: 'reading' | 'interview' | 'exam', readingFocus: boolean) {
   try {
     const tabs = await chrome.tabs.query({});
@@ -274,6 +288,7 @@ async function activateReadingMode(tabId: number) {
 
 // Central Runtime Relay Router
 chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) return false;
   if (message.type === 'ACTIVATE_MODE') {
     const resolveTabId = async (): Promise<number | undefined> => {
       if (message.tabId) return message.tabId;

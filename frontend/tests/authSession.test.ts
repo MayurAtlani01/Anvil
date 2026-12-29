@@ -16,6 +16,7 @@ const tokens = (n: number) => ({ access_token: `access-${n}`, refresh_token: `re
 let refresh: RefreshRecord | null;
 let access: AccessRecord | null;
 let profile: AnvilProfile | null;
+let switches: Array<string | null>;
 let config: { backendUrl?: string; apiKey?: string };
 let calls: Array<{ url: string; init: RequestInit; auth?: string }>;
 let respond: (path: string, auth: string | undefined, init: RequestInit) => Response | Promise<Response>;
@@ -32,6 +33,7 @@ function build() {
     },
     getConfig: async () => config,
     setProfile: async (p) => void (profile = p),
+    switchData: async (id) => void switches.push(id),
     getRedirectUrl: () => REDIRECT,
     launchWebAuthFlow: launchWebAuthFlow as unknown as AuthSessionDeps['launchWebAuthFlow'],
     fetch: (async (input: string, init: RequestInit) => {
@@ -50,6 +52,7 @@ beforeEach(() => {
   refresh = { refreshToken: 'refresh-0', backendUrl: BACKEND };
   access = { accessToken: 'access-0', expiresAt: 1_000_000 + 600_000 };
   profile = USER;
+  switches = [];
   config = {};
   calls = [];
   respond = () => json([]);
@@ -192,6 +195,7 @@ describe('token refresh', () => {
     respond = () => json({ detail: 'revoked' }, 401);
     expect(await build().request('/api/notes')).toMatchObject({ success: false, reason: 'session_expired' });
     expect([refresh, access, profile]).toEqual([null, null, null]);
+    expect(switches).toEqual([]); // the same person usually signs in again
     expect(callsTo('/api/notes').every((c) => c.auth)).toBe(true);
   });
 
@@ -278,6 +282,7 @@ it('signs out locally even when the backend is unreachable', async () => {
   respond = () => Promise.reject(new TypeError('offline'));
   await build().signOut();
   expect([refresh, access, profile]).toEqual([null, null, null]);
+  expect(switches).toEqual([null]);
   expect(JSON.parse(callsTo('/api/auth/logout')[0].init.body as string)).toEqual({ refresh_token: 'refresh-0' });
 });
 

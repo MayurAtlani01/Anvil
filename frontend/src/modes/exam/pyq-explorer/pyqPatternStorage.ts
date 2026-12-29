@@ -160,7 +160,8 @@ export async function clearAllPyqPatternReports(): Promise<void> {
     await new Promise<void>((resolve) => {
       try {
         const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).clear();
+        // Reports of other accounts in this browser are in the same store
+        for (const m of existingMeta) tx.objectStore(STORE_NAME).delete(m.id);
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
       } catch {

@@ -114,6 +114,8 @@ class Settings(BaseSettings):
     AI_QUOTA_TRANSLATE_LIMIT: int = 40
     AI_QUOTA_FLASHCARDS_LIMIT: int = 40
     AI_QUOTA_INTERVIEW_EVALUATE_LIMIT: int = 40
+    AI_QUOTA_INTERVIEW_QUESTIONS_LIMIT: int = 20
+    AI_QUOTA_RESUME_LIMIT: int = 15
 
     # Private File Storage & PDF Limits
     # local | cloudinary. Empty: cloudinary when CLOUDINARY_URL is set, otherwise local.
@@ -132,6 +134,7 @@ class Settings(BaseSettings):
 
     # Exam Lifecycle & Observability
     EXAM_GRACE_PERIOD_SECONDS: int = 120
+    EXAM_SCAN_UPLOAD_MINUTES: int = 30  # extra time to scan and upload answers written on paper
     METRICS_ENABLED: bool = True
     METRICS_TOKEN: str = ""
     LOG_LEVEL: str = "INFO"

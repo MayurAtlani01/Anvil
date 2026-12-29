@@ -1,16 +1,20 @@
 import base64
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import io
 import os
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from pypdf import PdfReader
-from pypdf.errors import PdfReadError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
+from app.core.observability import request_id_ctx
 from app.db.database import get_db
 from app.db.models import Bookmark, InterviewSession, ProgressEntry, Question, ResumeAnalysis, User
 from app.dependencies.auth import get_current_user, get_optional_user
@@ -27,14 +31,20 @@ from app.schemas.interview import (
     SessionStartRequest,
     AnswerSubmitRequest,
 )
+from app.services.ai_quota_service import reconcile_ai_quota, reserve_ai_quota
 from app.services.ai_service import ai_service
-
+from app.services.rate_limiter import rate_limit
 from app.services.upload_service import read_transient_upload
 
 router = APIRouter(prefix="/api/interview", tags=["Interview Mode"])
 
 ALLOWED_RESUME_EXTENSIONS = {".pdf", ".txt", ".md", ".docx"}
 MAX_RESUME_BYTES = 10 * 1024 * 1024
+MAX_RESUME_PAGES = 30
+MAX_RESUME_CHARS = 15_000
+MAX_DOCX_XML_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_BYTES = 7 * 1024 * 1024  # 10 MB once encoded as text, the most the request accepts
+IMAGE_SIGNATURES = (b"\x89PNG\r\n", b"\xff\xd8\xff")
 
 ROUND_ALIAS_MAP = {
     "round-dsa": ("round-dsa", "dsa"),
@@ -80,86 +90,106 @@ def _owned_question(db: Session, id: str, current_user: User) -> Question:
     return q
 
 
-async def extract_text_from_upload(filename: Optional[str], content_bytes: bytes) -> str:
-    """Extract readable text from validated PDF, DOCX, TXT, or MD resume uploads."""
-    raw_name = os.path.basename(filename or "")
-    ext = os.path.splitext(raw_name)[1].lower()
+@asynccontextmanager
+async def _counted_ai_call(db: Session, user: User, operation: str):
+    """Counts one AI call against the user's daily limit. A failed call is given back."""
+    ledger = reserve_ai_quota(
+        db=db,
+        operation_type=operation,
+        provider=ai_service.provider,
+        model=ai_service.model,
+        user_id=user.id,
+        request_id=request_id_ctx.get("-"),
+    )
+    started = time.monotonic()
+    success = False
+    try:
+        yield
+        success = True
+    finally:
+        reconcile_ai_quota(db, ledger.id, success=success, processing_ms=int((time.monotonic() - started) * 1000))
+
+
+def _bad_file(detail: str, code: int = status.HTTP_400_BAD_REQUEST) -> HTTPException:
+    return HTTPException(status_code=code, detail=detail)
+
+
+def _pdf_text(content: bytes) -> str:
+    try:
+        reader = PdfReader(io.BytesIO(content))
+        encrypted, page_count = reader.is_encrypted, 0 if reader.is_encrypted else len(reader.pages)
+    except Exception as exc:
+        raise _bad_file("Malformed or unreadable PDF resume.") from exc
+    if encrypted:
+        raise _bad_file("Encrypted or password-protected PDF resumes cannot be parsed.")
+    if page_count > MAX_RESUME_PAGES:
+        raise _bad_file(f"This PDF has {page_count} pages. Use one with up to {MAX_RESUME_PAGES}.")
+    pages: List[str] = []
+    try:
+        for page in reader.pages:
+            pages.append((page.extract_text() or "").strip())
+            if sum(map(len, pages)) >= MAX_RESUME_CHARS:
+                break
+    except Exception as exc:
+        raise _bad_file("Malformed or unreadable PDF resume.") from exc
+    return "\n\n".join(p for p in pages if p)
+
+
+def _docx_text(content: bytes) -> str:
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as zf, zf.open("word/document.xml") as document:
+            # A tiny file can unpack to gigabytes, so never read more than the limit.
+            xml_bytes = document.read(MAX_DOCX_XML_BYTES + 1)
+        if len(xml_bytes) > MAX_DOCX_XML_BYTES:
+            raise _bad_file("This Word file is too big.", status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        if b"<!DOCTYPE" in xml_bytes or b"<!ENTITY" in xml_bytes:
+            raise _bad_file("Malformed or unreadable DOCX resume.")  # Word never writes these
+        root = ET.fromstring(xml_bytes)
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, EOFError, NotImplementedError, RuntimeError, zlib.error) as exc:
+        raise _bad_file("Malformed or unreadable DOCX resume.") from exc
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    lines = ("".join(t.text for t in p.findall(".//w:t", ns) if t.text).strip() for p in root.findall(".//w:p", ns))
+    return "\n".join(line for line in lines if line)
+
+
+def _resume_text(filename: Optional[str], content: bytes) -> str:
+    ext = os.path.splitext(os.path.basename(filename or ""))[1].lower()
     if ext not in ALLOWED_RESUME_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported resume format '{ext or 'unknown'}'. Upload PDF, DOCX, TXT, or MD.",
-        )
-
-    if not content_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Uploaded resume file is empty.",
-        )
-    if len(content_bytes) > MAX_RESUME_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="Resume file exceeds maximum 10 MB limit.",
-        )
-
-    extracted = ""
+        raise _bad_file(f"Unsupported resume format '{ext or 'unknown'}'. Upload PDF, DOCX, TXT, or MD.")
+    if not content:
+        raise _bad_file("Uploaded resume file is empty.", status.HTTP_422_UNPROCESSABLE_ENTITY)
+    if len(content) > MAX_RESUME_BYTES:
+        raise _bad_file("Resume file exceeds maximum 10 MB limit.", status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
     if ext == ".pdf":
-        try:
-            reader = PdfReader(io.BytesIO(content_bytes))
-            if reader.is_encrypted:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Encrypted or password-protected PDF resumes cannot be parsed.",
-                )
-            pages = [(page.extract_text() or "").strip() for page in reader.pages]
-            extracted = "\n\n".join(p for p in pages if p)
-        except HTTPException:
-            raise
-        except (PdfReadError, Exception) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Malformed or unreadable PDF resume.",
-            ) from exc
+        text = _pdf_text(content)
     elif ext == ".docx":
-        try:
-            with zipfile.ZipFile(io.BytesIO(content_bytes)) as zf:
-                xml_bytes = zf.read("word/document.xml")
-            root = ET.fromstring(xml_bytes)
-            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-            paragraphs = []
-            for p_el in root.findall(".//w:p", ns):
-                runs = [t_el.text for t_el in p_el.findall(".//w:t", ns) if t_el.text]
-                line = "".join(runs).strip()
-                if line:
-                    paragraphs.append(line)
-            extracted = "\n".join(paragraphs)
-        except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Malformed or unreadable DOCX resume.",
-            ) from exc
+        text = _docx_text(content)
     else:
         try:
-            extracted = content_bytes.decode("utf-8")
+            text = content.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Plaintext resume must be valid UTF-8 encoded text.",
-            ) from exc
-
-    cleaned = extracted.strip()
-    if len(cleaned) < 5:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="No readable resume text found (file may be image-only or blank).",
+            raise _bad_file("Plaintext resume must be valid UTF-8 encoded text.") from exc
+    text = text.strip()[:MAX_RESUME_CHARS]
+    if len(text) < 10:
+        raise _bad_file(
+            "No readable resume text found (file may be image-only or blank).", status.HTTP_422_UNPROCESSABLE_ENTITY
         )
-    return cleaned
+    return text
+
+
+async def extract_text_from_upload(filename: Optional[str], content_bytes: bytes) -> str:
+    """Readable text of a PDF, DOCX, TXT or MD file, at most as much as the AI request accepts."""
+    return await run_in_threadpool(_resume_text, filename, content_bytes)
 
 
 # ==========================================
 # 1. QUESTION GENERATOR (Screen/Doc/Image)
 # ==========================================
 
-@router.post("/generate-questions", response_model=List[QuestionResponse], status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/generate-questions", response_model=List[QuestionResponse], status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("ai"))],
+)
 async def generate_questions_from_input(
     body: QuestionGenerateRequest,
     db: Session = Depends(get_db),
@@ -168,13 +198,14 @@ async def generate_questions_from_input(
     """Generate structured technical interview questions from screen capture image or document text.
     Zero mock data: returns clean HTTP 503 if AI is not configured.
     """
-    raw_questions = await ai_service.generate_interview_questions(
-        content=body.content,
-        image_base64=body.imageBase64,
-        category=body.category or "technical",
-        difficulty=body.difficulty or "medium",
-        count=body.count or 3,
-    )
+    async with _counted_ai_call(db, current_user, "interview_questions"):
+        raw_questions = await ai_service.generate_interview_questions(
+            content=body.content,
+            image_base64=body.imageBase64,
+            category=body.category or "technical",
+            difficulty=body.difficulty or "medium",
+            count=body.count or 3,
+        )
 
     created_questions: List[Question] = []
     for q_data in raw_questions:
@@ -202,7 +233,10 @@ async def generate_questions_from_input(
     return created_questions
 
 
-@router.post("/generate-questions/upload", response_model=List[QuestionResponse], status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/generate-questions/upload", response_model=List[QuestionResponse], status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("ai"))],
+)
 async def generate_questions_from_file_upload(
     file: UploadFile = File(...),
     category: str = Form("technical"),
@@ -217,10 +251,15 @@ async def generate_questions_from_file_upload(
     extracted_text = None
 
     if content_type.startswith("image/"):
-        raw_bytes = await file.read()
+        raw_bytes = await file.read(MAX_IMAGE_BYTES + 1)
+        if len(raw_bytes) > MAX_IMAGE_BYTES:
+            raise _bad_file("This picture is too big.", status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        is_webp = raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP"
+        if not is_webp and not raw_bytes.startswith(IMAGE_SIGNATURES):
+            raise _bad_file("Use a PNG, JPG or WebP picture.")
         image_base64 = base64.b64encode(raw_bytes).decode("utf-8")
     else:
-        extracted_text = await extract_text_from_upload(file.filename, await file.read())
+        extracted_text = await extract_text_from_upload(file.filename, await file.read(MAX_RESUME_BYTES + 1))
 
     body = QuestionGenerateRequest(
         content=extracted_text,
@@ -416,12 +455,13 @@ async def start_interview_session(
     if not questions:
         # If user passed context and AI is configured, generate real questions from context
         if body.context and settings.AI_API_KEY:
-            raw = await ai_service.generate_interview_questions(
-                content=body.context,
-                category=category,
-                difficulty=body.difficulty or "medium",
-                count=3,
-            )
+            async with _counted_ai_call(db, current_user, "interview_questions"):
+                raw = await ai_service.generate_interview_questions(
+                    content=body.context,
+                    category=category,
+                    difficulty=body.difficulty or "medium",
+                    count=3,
+                )
             questions = []
             for item in raw:
                 gen_q = Question(
@@ -503,7 +543,10 @@ def get_session(
     return session
 
 
-@router.post("/sessions/{id}/answer", response_model=InterviewSessionResponse)
+@router.post(
+    "/sessions/{id}/answer", response_model=InterviewSessionResponse,
+    dependencies=[Depends(rate_limit("ai"))],
+)
 async def submit_session_answer(
     id: str,
     body: AnswerSubmitRequest,
@@ -529,12 +572,13 @@ async def submit_session_answer(
     feedback = None
     if settings.AI_API_KEY and settings.AI_API_KEY.strip():
         try:
-            eval_res = await ai_service.evaluate_answer(
-                question_title=q_title,
-                question_prompt=q_prompt,
-                answer_text=body.answerText,
-                rubrics=rubrics,
-            )
+            async with _counted_ai_call(db, current_user, "interview_evaluate"):
+                eval_res = await ai_service.evaluate_answer(
+                    question_title=q_title,
+                    question_prompt=q_prompt,
+                    answer_text=body.answerText,
+                    rubrics=rubrics,
+                )
             feedback = eval_res.model_dump(by_alias=True)
         except Exception:
             feedback = None
@@ -660,7 +704,10 @@ def delete_session(
 # 4. RESUME ANALYZER (File Upload & AI)
 # ==========================================
 
-@router.post("/resume/analyze", response_model=ResumeAnalysisResponse)
+@router.post(
+    "/resume/analyze", response_model=ResumeAnalysisResponse,
+    dependencies=[Depends(rate_limit("ai"))],
+)
 async def analyze_resume_text(
     body: ResumeAnalyzeRequest,
     db: Session = Depends(get_db),
@@ -673,11 +720,12 @@ async def analyze_resume_text(
             detail="AI Service is not configured. Please set AI_API_KEY in the backend environment to enable real resume analysis.",
         )
 
-    parsed = await ai_service.analyze_resume(
-        file_name=body.fileName,
-        resume_text=body.fileContent,
-        target_role=body.targetRole,
-    )
+    async with _counted_ai_call(db, current_user, "resume"):
+        parsed = await ai_service.analyze_resume(
+            file_name=body.fileName,
+            resume_text=body.fileContent,
+            target_role=body.targetRole,
+        )
 
     analysis = ResumeAnalysis(
         user_id=current_user.id,
@@ -697,7 +745,10 @@ async def analyze_resume_text(
     return analysis
 
 
-@router.post("/resume/upload", response_model=ResumeAnalysisResponse)
+@router.post(
+    "/resume/upload", response_model=ResumeAnalysisResponse,
+    dependencies=[Depends(rate_limit("ai"))],
+)
 async def upload_and_analyze_resume(
     file: Optional[UploadFile] = File(None),
     upload_key: Optional[str] = Form(None, max_length=200),
