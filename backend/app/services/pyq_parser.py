@@ -307,6 +307,31 @@ def _normalise_question_text(raw: str) -> str:
     return txt
 
 
+def has_real_question(questions: List[Dict[str, Any]]) -> bool:
+    """False when the text layer is only a watermark or stray marks, as in many scanned papers."""
+    return any(len(re.findall(r"\b[A-Za-z][a-z]{2,}\b", q["normalisedText"])) >= 2 for q in questions)
+
+
+def pages_from_scanned_questions(items: List[Any]) -> List[Dict[str, Any]]:
+    """Turn questions the AI read from page images into page text for parse_questions_from_pages."""
+    pages: Dict[int, List[str]] = {}
+    for idx, item in enumerate(items[:200], start=1):
+        if not isinstance(item, dict):
+            continue
+        text = re.sub(r"\s+", " ", str(item.get("text") or "")).strip()[:3000]
+        if len(text) < 5:
+            continue
+        number = re.search(r"\d{1,2}", str(item.get("questionNumber") or ""))
+        part = re.search(r"[a-z]{1,4}", str(item.get("part") or "").lower())
+        marks = item.get("marks")
+        page = item.get("pageNumber")
+        line = f"Q{number.group() if number else min(idx, 99)}" + (f"({part.group()})" if part else ".") + f" {text}"
+        if isinstance(marks, int) and 1 <= marks <= 50:
+            line += f" [{marks} marks]"
+        pages.setdefault(page if isinstance(page, int) and page >= 1 else 1, []).append(line)
+    return [{"pageNumber": n, "text": "\n".join(pages[n])} for n in sorted(pages)]
+
+
 def parse_questions_from_pages(
     pages: List[Dict[str, Any]],
     source_doc_id: str,
@@ -381,7 +406,8 @@ def parse_questions_from_pages(
             confidence = "medium"
 
         questions.append({
-            "id": f"pyq_q_{source_doc_id}_{idx + 1}",
+            # The id field holds 120 characters, and a document id alone can fill that.
+            "id": f"pyq_q_{source_doc_id[-100:]}_{idx + 1}",
             "sourceDocId": source_doc_id,
             "sourceFilename": filename,
             "pageNumber": blk["pageNumber"],

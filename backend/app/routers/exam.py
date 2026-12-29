@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
@@ -37,10 +38,17 @@ from app.services.idempotency_service import (
 from app.services.pyq_parser import (
     MAX_PDF_BYTES,
     extract_pdf_pages_pypdf,
+    has_real_question,
+    pages_from_scanned_questions,
     parse_questions_from_pages,
 )
 from app.services.rate_limiter import extract_client_ip, rate_limit
 from app.services.upload_service import read_transient_upload
+
+logger = logging.getLogger("anvil.exam")
+
+# The AI looks at every page of a scanned paper, and real papers are short.
+MAX_SCANNED_PAGES = 12
 
 router = APIRouter(prefix="/api/exam", tags=["Exam Mode"])
 
@@ -578,14 +586,48 @@ async def generate_exam_quiz(
 # 7. PYQ PATTERN EXPLORER (TRANSIENT PDF + AI)
 # ==========================================
 
+async def _read_scanned_pages(raw_bytes: bytes, db: Session, user_id: Optional[str], client_ip: str) -> List[dict]:
+    """Page texts the AI read from a scanned paper, or [] when it could not."""
+    if (ai_service.provider or "gemini").lower() != "gemini" or not (ai_service.api_key or "").strip():
+        return []
+    ledger = reserve_ai_quota(
+        db=db,
+        operation_type="ocr",
+        provider=ai_service.provider,
+        model=ai_service.model,
+        user_id=user_id,
+        client_ip_hash=client_ip,
+        request_id=request_id_ctx.get("-"),
+    )
+    started = datetime.now(timezone.utc)
+    items, usage = [], {}
+    try:
+        items, usage = await ai_service.read_scanned_paper(raw_bytes)
+    except HTTPException as exc:
+        logger.warning("Scanned paper could not be read: %s", exc.detail)
+    finally:
+        reconcile_ai_quota(
+            db,
+            ledger.id,
+            success=bool(items),
+            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+            total_tokens=usage.get("total_tokens"),
+        )
+    return pages_from_scanned_questions(items)
+
+
 @router.post("/pyq-patterns/extract-pdf", response_model=PyqPaperExtractResponse, dependencies=[Depends(rate_limit("upload"))])
 async def extract_pyq_pdf(
+    request: Request,
     file: Optional[UploadFile] = File(None),
     upload_key: Optional[str] = Form(None, max_length=200),
     upload_name: Optional[str] = Form(None, max_length=300),
     source_doc_id: Optional[str] = Query(None, max_length=120),
     exam_year: Optional[int] = Query(None, ge=1950, le=2100),
     user_id: Optional[str] = Depends(get_optional_studio_user_id),
+    db: Session = Depends(get_db),
 ):
     """Transiently extract text, metadata hints, and question candidates from a single uploaded PDF.
     Never keeps the PDF: one uploaded to storage (see /api/uploads/transient) is deleted once read.
@@ -631,6 +673,16 @@ async def extract_pyq_pdf(
         if extracted["status"] == "extracted"
         else []
     )
+
+    if extracted["status"] in ("extracted", "scanned") and not has_real_question(questions):
+        pages = []
+        if extracted["pageCount"] <= MAX_SCANNED_PAGES:
+            pages = await _read_scanned_pages(raw_bytes, db, user_id, hash_client_ip(extract_client_ip(request)))
+        questions = parse_questions_from_pages(pages, source_doc_id=doc_id, filename=filename, exam_year=effective_year)
+        if questions:
+            extracted.update(status="extracted", error=None, pages=pages)
+        elif extracted["status"] == "extracted":
+            extracted.update(status="scanned", error=f"No questions could be read from '{filename}'.")
 
     return PyqPaperExtractResponse(
         filename=filename,

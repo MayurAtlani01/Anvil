@@ -102,6 +102,6 @@ export function getPyqDocumentStatusBadge(extracted: PyqPaperExtractResponse): P
   }
   return {
     tone: 'warn',
-    label: 'Scanned, hard to read',
+    label: 'Scanned PDF, could not read it. Try once more.',
   };
 }

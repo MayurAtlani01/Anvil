@@ -39,7 +39,7 @@ export const PyqExplorerPage: React.FC = () => {
       if (docs.some((d) => d.file.name === file.name && d.file.size === file.size)) continue;
       const yearMatch = file.name.match(/\b(20\d{2}|19\d{2})\b/);
       added.push({
-        id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
         file,
         yearInput: yearMatch ? yearMatch[1] : '',
       });
