@@ -5,90 +5,98 @@ import hmac
 import re
 import secrets
 from typing import Any, Dict, Optional
+
+# Required, not optional: a missing package must fail at startup instead of silently
+# downgrading new passwords to bcrypt.
+from argon2 import PasswordHasher
+from argon2.exceptions import Argon2Error, InvalidHashError
 import bcrypt
 import jwt
 
 from app.core.config import settings
 
-try:
-    from argon2 import PasswordHasher
-    from argon2.exceptions import VerifyMismatchError
+ACCESS_TOKEN_TYPE = "access"
+MAX_PASSWORD_LENGTH = 128
 
-    _argon2_hasher: Optional[PasswordHasher] = PasswordHasher(
-        time_cost=2,
-        memory_cost=65536,
-        parallelism=2,
-    )
-except ImportError:
-    _argon2_hasher = None
-    VerifyMismatchError = Exception  # type: ignore
+# argon2-cffi hashes with Argon2id by default.
+_hasher = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
+# Verified when an account does not exist, so response time does not reveal which emails do.
+_DUMMY_HASH = _hasher.hash(secrets.token_urlsafe(16))
+
+_PKCE_VERIFIER = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
+_PKCE_CHALLENGE = re.compile(r"^[A-Za-z0-9\-_]{43}$")
 
 
 def validate_password_strength(password: str) -> Optional[str]:
     if not password or len(password) < 8:
         return "Password must be at least 8 characters long."
+    if len(password) > MAX_PASSWORD_LENGTH:
+        return f"Password must be at most {MAX_PASSWORD_LENGTH} characters long."
     if not re.search(r"[A-Za-z]", password) or not re.search(r"[0-9]", password):
         return "Password must include at least one letter and one number."
     return None
 
 
 def hash_password(password: str) -> str:
-    """Hash a plaintext password using Argon2id (or bcrypt fallback if argon2-cffi is unavailable)."""
-    if _argon2_hasher is not None:
-        return _argon2_hasher.hash(password)
-    salt = bcrypt.gensalt(rounds=12)
-    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+    """Hash a plaintext password using Argon2id."""
+    return _hasher.hash(password)
 
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a plaintext password against Argon2id or legacy bcrypt hash."""
-    if not hashed_password:
+def verify_password(plain_password: str, hashed_password: Optional[str]) -> bool:
+    """Verify a password against an Argon2id hash or a legacy bcrypt hash."""
+    if len(plain_password) > MAX_PASSWORD_LENGTH:
         return False
     try:
+        if not hashed_password:
+            _hasher.verify(_DUMMY_HASH, plain_password)
+            return False
         if hashed_password.startswith("$argon2"):
-            if _argon2_hasher is None:
-                return False
-            return bool(_argon2_hasher.verify(hashed_password, plain_password))
-        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
-    except (VerifyMismatchError, Exception):
+            return _hasher.verify(hashed_password, plain_password)
+        # bcrypt only ever used the first 72 bytes; bcrypt 5 raises on longer input.
+        return bcrypt.checkpw(plain_password.encode("utf-8")[:72], hashed_password.encode("utf-8"))
+    except (Argon2Error, InvalidHashError, ValueError):
         return False
 
 
-def _get_signing_key() -> str:
-    key = (settings.SECRET_KEY or "").strip()
-    if not key:
-        if settings.ENVIRONMENT == "production":
-            raise RuntimeError("SECRET_KEY must be configured in production.")
-        return "anvil-dev-ephemeral-secret-key-do-not-use-in-prod"
-    return key
+def password_needs_rehash(hashed_password: str) -> bool:
+    return not hashed_password.startswith("$argon2id$") or _hasher.check_needs_rehash(hashed_password)
 
 
 def create_access_token(
     subject: str,
     anvil_id: str,
+    session_id: str,
     platform: str = "website",
     expires_delta: Optional[timedelta] = None,
 ) -> str:
-    """Create a short-lived signed JWT access token."""
+    """Create a short-lived signed JWT bound to a revocable session (`sid`)."""
     now = datetime.now(timezone.utc)
     expire = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
     payload: Dict[str, Any] = {
+        "typ": ACCESS_TOKEN_TYPE,
         "sub": str(subject),
+        "sid": session_id,
         "anvil_id": anvil_id,
         "platform": platform,
         "jti": secrets.token_hex(12),
         "iat": now,
         "exp": expire,
     }
-    return jwt.encode(payload, _get_signing_key(), algorithm=settings.ALGORITHM)
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
-    """Decode and validate a JWT access token."""
+    """Decode and validate a JWT access token. Returns None if it is invalid or expired."""
     try:
-        return jwt.decode(token, _get_signing_key(), algorithms=[settings.ALGORITHM])
-    except (jwt.PyJWTError, Exception):
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM],
+            options={"require": ["exp", "sub", "sid"]},
+        )
+    except jwt.PyJWTError:
         return None
+    return payload if payload.get("typ") == ACCESS_TOKEN_TYPE else None
 
 
 def generate_opaque_token(nbytes: int = 48) -> str:
@@ -99,9 +107,13 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def is_valid_code_challenge(code_challenge: str) -> bool:
+    return bool(_PKCE_CHALLENGE.match(code_challenge or ""))
+
+
 def verify_pkce_s256(code_verifier: str, code_challenge: str) -> bool:
     """Verify PKCE S256 challenge: BASE64URL(SHA256(code_verifier)) == code_challenge."""
-    if not code_verifier or not code_challenge:
+    if not _PKCE_VERIFIER.match(code_verifier or "") or not code_challenge:
         return False
     digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
     computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")

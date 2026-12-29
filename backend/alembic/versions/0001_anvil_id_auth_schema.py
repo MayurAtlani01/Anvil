@@ -1,5 +1,8 @@
 """ANVIL ID central identity and auth tables migration.
 
+On a database that predates Alembic, existing tables are kept and only missing pieces are added.
+On an empty database, the pre-Alembic tables are created first so migrations are self-sufficient.
+
 Revision ID: 0001_anvil_id_auth
 Revises:
 Create Date: 2026-12-27
@@ -14,8 +17,167 @@ branch_labels = None
 depends_on = None
 
 
+def _baseline_metadata() -> sa.MetaData:
+    """Frozen copy of the pre-Alembic schema. Never import the live ORM models here."""
+    md = sa.MetaData()
+    ts = lambda name: sa.Column(name, sa.DateTime(timezone=True))  # noqa: E731
+
+    def owner(ondelete: str) -> sa.Column:
+        return sa.Column("user_id", sa.String(36), sa.ForeignKey("users.id", ondelete=ondelete), index=True)
+
+    sa.Table(
+        "users", md,
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("email", sa.String(255), nullable=False, unique=True, index=True),
+        sa.Column("hashed_password", sa.String(255), nullable=False),
+        sa.Column("full_name", sa.String(255)),
+        sa.Column("is_active", sa.Boolean()),
+        ts("created_at"), ts("updated_at"),
+    )
+    sa.Table(
+        "bookmarks", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("CASCADE"),
+        sa.Column("title", sa.String(500), nullable=False),
+        sa.Column("url", sa.Text(), nullable=False),
+        sa.Column("snippet", sa.Text()),
+        sa.Column("content_type", sa.String(32), nullable=False, index=True),
+        sa.Column("content_id", sa.String(64), index=True),
+        sa.Column("tags", sa.JSON()), ts("created_at"),
+    )
+    sa.Table(
+        "notes", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("CASCADE"),
+        sa.Column("url", sa.Text(), nullable=False, index=True),
+        sa.Column("page_title", sa.String(500)),
+        sa.Column("selection_text", sa.Text()),
+        sa.Column("content", sa.Text(), nullable=False),
+        sa.Column("color", sa.String(32)),
+        sa.Column("tags", sa.JSON()), ts("created_at"), ts("updated_at"),
+    )
+    sa.Table(
+        "annotations", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("CASCADE"),
+        sa.Column("url", sa.Text(), nullable=False, index=True),
+        sa.Column("text", sa.Text(), nullable=False),
+        sa.Column("note_id", sa.String(64)),
+        sa.Column("color", sa.String(32)),
+        sa.Column("range_info", sa.JSON()), ts("created_at"),
+    )
+    sa.Table(
+        "flashcards", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("CASCADE"),
+        sa.Column("front", sa.Text(), nullable=False),
+        sa.Column("back", sa.Text(), nullable=False),
+        sa.Column("deck_id", sa.String(64), index=True),
+        sa.Column("source_url", sa.Text()),
+        sa.Column("source_mode", sa.String(32), index=True),
+        sa.Column("content_type", sa.String(32)),
+        sa.Column("difficulty", sa.String(32)),
+        sa.Column("interval", sa.Integer()),
+        sa.Column("repetition", sa.Integer()),
+        sa.Column("ease_factor", sa.Float()),
+        sa.Column("next_review_date", sa.DateTime(timezone=True), index=True),
+        ts("created_at"), ts("updated_at"),
+    )
+    sa.Table(
+        "questions", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("SET NULL"),
+        sa.Column("title", sa.String(500), nullable=False),
+        sa.Column("prompt", sa.Text(), nullable=False),
+        sa.Column("description", sa.Text()),
+        sa.Column("mode", sa.String(32), nullable=False, index=True),
+        sa.Column("category", sa.String(64), nullable=False, index=True),
+        sa.Column("subject", sa.String(128), index=True),
+        sa.Column("topic", sa.String(128), index=True),
+        sa.Column("year", sa.Integer()),
+        sa.Column("difficulty", sa.String(32)),
+        sa.Column("tags", sa.JSON()),
+        sa.Column("hints", sa.JSON()),
+        sa.Column("sample_answer", sa.Text()),
+        sa.Column("rubrics", sa.JSON()),
+        sa.Column("formulas", sa.JSON()),
+        sa.Column("frequency_rank", sa.Integer()),
+        sa.Column("options", sa.JSON()),
+        sa.Column("correct_answer", sa.Text()),
+        sa.Column("code_snippet", sa.Text()), ts("created_at"),
+    )
+    sa.Table(
+        "formulas", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("SET NULL"),
+        sa.Column("name", sa.String(255), nullable=False),
+        sa.Column("subject", sa.String(128), nullable=False, index=True),
+        sa.Column("topic", sa.String(128), nullable=False, index=True),
+        sa.Column("formula", sa.Text(), nullable=False),
+        sa.Column("explanation", sa.Text(), nullable=False),
+        sa.Column("variables", sa.JSON()),
+        sa.Column("example", sa.Text(), nullable=False),
+        sa.Column("difficulty", sa.String(32)), ts("created_at"),
+    )
+    sa.Table(
+        "revision_notes", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("SET NULL"),
+        sa.Column("title", sa.String(500), nullable=False),
+        sa.Column("subject", sa.String(128), nullable=False, index=True),
+        sa.Column("topic", sa.String(128), nullable=False, index=True),
+        sa.Column("summary", sa.Text(), nullable=False),
+        sa.Column("key_points", sa.JSON()),
+        sa.Column("code_or_snippet", sa.Text()),
+        sa.Column("important_formulas", sa.JSON()), ts("created_at"),
+    )
+    sa.Table(
+        "interview_rounds", md,
+        sa.Column("id", sa.String(64), primary_key=True),
+        sa.Column("title", sa.String(255), nullable=False),
+        sa.Column("category", sa.String(64), nullable=False, index=True),
+        sa.Column("description", sa.Text(), nullable=False),
+        sa.Column("estimated_duration_min", sa.Integer()),
+        sa.Column("difficulty", sa.String(32)),
+        sa.Column("icon_name", sa.String(64)),
+    )
+    sa.Table(
+        "interview_sessions", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("CASCADE"),
+        sa.Column("round_id", sa.String(64), nullable=False, index=True),
+        sa.Column("round_title", sa.String(255), nullable=False),
+        sa.Column("status", sa.String(32)),
+        ts("start_time"), ts("end_time"),
+        sa.Column("current_question_index", sa.Integer()),
+        sa.Column("questions", sa.JSON()),
+        sa.Column("answers", sa.JSON()),
+        sa.Column("overall_feedback", sa.JSON()), ts("created_at"),
+    )
+    sa.Table(
+        "resume_analyses", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("SET NULL"),
+        sa.Column("file_name", sa.String(255), nullable=False),
+        ts("uploaded_at"),
+        sa.Column("overall_fit_score", sa.Integer()),
+        sa.Column("target_role", sa.String(255), nullable=False),
+        sa.Column("key_strengths", sa.JSON()),
+        sa.Column("skill_gaps", sa.JSON()),
+        sa.Column("recommended_rounds", sa.JSON()),
+        sa.Column("matching_keywords", sa.JSON()),
+        sa.Column("suggested_action_items", sa.JSON()),
+        sa.Column("sample_questions", sa.JSON()), ts("created_at"),
+    )
+    sa.Table(
+        "progress_entries", md,
+        sa.Column("id", sa.String(64), primary_key=True), owner("CASCADE"),
+        sa.Column("date", sa.DateTime(timezone=True), index=True),
+        sa.Column("mode", sa.String(32), nullable=False, index=True),
+        sa.Column("activity_type", sa.String(64), nullable=False, index=True),
+        sa.Column("score", sa.Integer()),
+        sa.Column("duration_sec", sa.Integer()),
+        sa.Column("metadata_json", sa.JSON()), ts("created_at"),
+    )
+    return md
+
+
 def upgrade() -> None:
     bind = op.get_bind()
+    if "users" not in inspect(bind).get_table_names():
+        _baseline_metadata().create_all(bind)
+
     insp = inspect(bind)
     existing_tables = set(insp.get_table_names())
 

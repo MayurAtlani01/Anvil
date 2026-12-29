@@ -1,32 +1,35 @@
 from logging.config import fileConfig
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import create_engine, pool
 
 from app.core.config import settings
-from app.db.database import Base
+from app.db.database import Base, normalize_database_url
 import app.db.models  # noqa: F401
 
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
 
 def get_migration_url() -> str:
-    url = settings.DIRECT_DATABASE_URL.strip() or settings.DATABASE_URL
-    if url.startswith("postgres://"):
-        url = url.replace("postgres://", "postgresql+psycopg://", 1)
-    elif url.startswith("postgresql://") and not url.startswith("postgresql+"):
-        url = url.replace("postgresql://", "postgresql+psycopg://", 1)
-    return url
+    # Tests pass their own URL; otherwise prefer the non-pooled one.
+    override = config.attributes.get("database_url")
+    return normalize_database_url(override or settings.DIRECT_DATABASE_URL.strip() or settings.DATABASE_URL)
+
+
+def include_object(obj, name, type_, reflected, compare_to) -> bool:
+    """Ignore tables this backend does not own (e.g. studio_*), so autogenerate never drops them."""
+    return not (type_ == "table" and reflected and compare_to is None)
 
 
 def run_migrations_offline() -> None:
     context.configure(
         url=get_migration_url(),
         target_metadata=target_metadata,
+        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -35,16 +38,15 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    section = config.get_section(config.config_ini_section, {})
-    section["sqlalchemy.url"] = get_migration_url()
-    connectable = engine_from_config(
-        section,
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
+    connectable = create_engine(get_migration_url(), poolclass=pool.NullPool, hide_parameters=True)
 
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=include_object,
+            render_as_batch=connection.dialect.name == "sqlite",
+        )
         with context.begin_transaction():
             context.run_migrations()
 

@@ -46,4 +46,9 @@ wheels/
 
 # OS
 .DS_Store
-Thumbs.db
+Thumbs.db
+# Templates without secrets are tracked
+!.env.example
+
+# Development email output (contains one-time links)
+.dev-outbox/

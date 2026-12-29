@@ -18,6 +18,21 @@ from app.schemas.exam import (
 router = APIRouter(prefix="/api/exam", tags=["Exam Mode"])
 
 
+def _apply_scope(query, model, scope: Optional[str], current_user: Optional[User]):
+    """Curated library rows have no owner. Owned rows are visible to their owner only."""
+    if scope in ("my", "mine"):
+        if not current_user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sign in to view your own content.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return query.filter(model.user_id == current_user.id)
+    if scope == "library" or not current_user:
+        return query.filter(model.user_id.is_(None))
+    return query.filter((model.user_id.is_(None)) | (model.user_id == current_user.id))
+
+
 # ==========================================
 # 1. PYQS (Previous Year Questions)
 # ==========================================
@@ -39,17 +54,7 @@ def list_pyqs(
     query = db.query(Question).filter(Question.mode == "exam")
 
     # Scope separation: Anvil Library vs My PYQs
-    if scope == "library":
-        query = query.filter(Question.user_id.is_(None))
-    elif scope in ("my", "mine"):
-        if current_user:
-            query = query.filter(Question.user_id == current_user.id)
-        else:
-            query = query.filter(Question.user_id.isnot(None))
-    elif current_user:
-        query = query.filter(
-            (Question.user_id.is_(None)) | (Question.user_id == current_user.id)
-        )
+    query = _apply_scope(query, Question, scope, current_user)
 
     if subject and subject.lower() != "all":
         query = query.filter(Question.subject.ilike(subject.strip()))
@@ -181,17 +186,7 @@ def list_formulas(
     query = db.query(Formula)
 
     # Scope separation: Anvil Formulas vs My Formulas
-    if scope == "library":
-        query = query.filter(Formula.user_id.is_(None))
-    elif scope in ("my", "mine"):
-        if current_user:
-            query = query.filter(Formula.user_id == current_user.id)
-        else:
-            query = query.filter(Formula.user_id.isnot(None))
-    elif current_user:
-        query = query.filter(
-            (Formula.user_id.is_(None)) | (Formula.user_id == current_user.id)
-        )
+    query = _apply_scope(query, Formula, scope, current_user)
 
     if subject and subject.lower() != "all":
         query = query.filter(Formula.subject.ilike(subject.strip()))
@@ -320,11 +315,23 @@ def create_revision_note(
 # ==========================================
 
 @router.get("/subjects", response_model=List[str])
-def list_subjects(db: Session = Depends(get_db)):
-    """Get all distinct subjects across exam questions, formulas, and revision notes."""
-    pyq_subjects = db.query(Question.subject).filter(Question.mode == "exam", Question.subject.isnot(None)).distinct().all()
-    formula_subjects = db.query(Formula.subject).filter(Formula.subject.isnot(None)).distinct().all()
-    rev_subjects = db.query(RevisionNote.subject).filter(RevisionNote.subject.isnot(None)).distinct().all()
+def list_subjects(
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """Get distinct subjects across the library and the caller's own content."""
+    pyq_subjects = _apply_scope(
+        db.query(Question.subject).filter(Question.mode == "exam", Question.subject.isnot(None)),
+        Question, "all", current_user,
+    ).distinct().all()
+    formula_subjects = _apply_scope(
+        db.query(Formula.subject).filter(Formula.subject.isnot(None)), Formula, "all", current_user
+    ).distinct().all()
+    rev_subjects = (
+        db.query(RevisionNote.subject).filter(RevisionNote.user_id == current_user.id).distinct().all()
+        if current_user
+        else []
+    )
 
     all_subs = set()
     for rows in (pyq_subjects, formula_subjects, rev_subjects):
@@ -339,10 +346,16 @@ def list_subjects(db: Session = Depends(get_db)):
 def list_topics(
     subject: Optional[str] = Query(None),
     db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
 ):
-    """Get all distinct topics, optionally scoped to a specific subject."""
-    q_query = db.query(Question.topic).filter(Question.mode == "exam", Question.topic.isnot(None))
-    f_query = db.query(Formula.topic).filter(Formula.topic.isnot(None))
+    """Get distinct topics visible to the caller, optionally for one subject."""
+    q_query = _apply_scope(
+        db.query(Question.topic).filter(Question.mode == "exam", Question.topic.isnot(None)),
+        Question, "all", current_user,
+    )
+    f_query = _apply_scope(
+        db.query(Formula.topic).filter(Formula.topic.isnot(None)), Formula, "all", current_user
+    )
 
     if subject and subject.lower() != "all":
         q_query = q_query.filter(Question.subject.ilike(subject.strip()))

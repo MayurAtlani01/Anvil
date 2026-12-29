@@ -2,16 +2,21 @@ from datetime import datetime, timedelta, timezone
 import re
 import secrets
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.origins import EXTENSION_CLIENT_ID, is_allowed_redirect_uri
 from app.core.rate_limit import rate_limit
 from app.core.security import (
     create_access_token,
     generate_opaque_token,
     hash_password,
     hash_token,
+    is_valid_code_challenge,
+    password_needs_rehash,
     validate_password_strength,
     verify_password,
     verify_pkce_s256,
@@ -26,7 +31,12 @@ from app.db.models import (
     UserProfile,
     generate_anvil_id,
 )
-from app.dependencies.auth import get_current_user
+from app.dependencies.auth import (
+    ACCESS_COOKIE,
+    REFRESH_COOKIE,
+    get_current_user,
+    reject_cross_site_cookie_use,
+)
 from app.schemas.auth import (
     AuthorizeRequest,
     AuthorizeResponse,
@@ -43,6 +53,7 @@ from app.schemas.auth import (
     UserResponse,
     VerifyEmailRequest,
 )
+from app.services import email_service
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -53,32 +64,47 @@ def _to_utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _cookie_policy() -> dict:
+    # The production website and API are on different sites, which requires SameSite=None; Secure.
+    prod = settings.is_production
+    return {"httponly": True, "secure": prod, "samesite": "none" if prod else "lax"}
+
+
 def _set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> None:
-    is_prod = settings.ENVIRONMENT == "production"
-    samesite = "none" if is_prod else "lax"
     response.set_cookie(
-        key="anvil_access_token",
+        key=ACCESS_COOKIE,
         value=access_token,
-        httponly=True,
-        secure=is_prod,
-        samesite=samesite,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         path="/",
+        **_cookie_policy(),
     )
     response.set_cookie(
-        key="anvil_refresh_token",
+        key=REFRESH_COOKIE,
         value=refresh_token,
-        httponly=True,
-        secure=is_prod,
-        samesite=samesite,
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
         path="/api/auth",
+        **_cookie_policy(),
     )
 
 
 def _clear_auth_cookies(response: Response) -> None:
-    response.delete_cookie("anvil_access_token", path="/")
-    response.delete_cookie("anvil_refresh_token", path="/api/auth")
+    # Attributes must match the originals or browsers ignore the deletion on cross-site responses.
+    response.delete_cookie(ACCESS_COOKIE, path="/", **_cookie_policy())
+    response.delete_cookie(REFRESH_COOKIE, path="/api/auth", **_cookie_policy())
+
+
+def _refresh_denied(detail: str) -> JSONResponse:
+    """401 that also clears cookies (headers set on `response` are lost when raising)."""
+    denied = JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": detail})
+    _clear_auth_cookies(denied)
+    return denied
+
+
+def _revoke_sessions(db: Session, **filters) -> None:
+    """Revoke every live refresh token matching the filters (does not commit)."""
+    db.query(RefreshToken).filter_by(**filters).filter(RefreshToken.revoked_at.is_(None)).update(
+        {"revoked_at": datetime.now(timezone.utc)}, synchronize_session=False
+    )
 
 
 def _issue_session_tokens(
@@ -88,22 +114,38 @@ def _issue_session_tokens(
     device_info: Optional[str] = None,
     family_id: Optional[str] = None,
 ) -> tuple[str, str]:
+    """Create an access token and refresh token. The token family is the session."""
+    family_id = family_id or secrets.token_hex(16)
     access_token = create_access_token(
         subject=user.id,
         anvil_id=user.anvil_id,
+        session_id=family_id,
         platform=platform,
     )
     raw_refresh = generate_opaque_token(48)
-    rt = RefreshToken(
-        user_id=user.id,
-        token_hash=hash_token(raw_refresh),
-        family_id=family_id or secrets.token_hex(16),
-        platform=platform,
-        device_info=device_info,
-        expires_at=datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=hash_token(raw_refresh),
+            family_id=family_id,
+            platform=platform,
+            device_info=(device_info or "")[:255] or None,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        )
     )
-    db.add(rt)
     return access_token, raw_refresh
+
+
+def _issue_verification_token(db: Session, user: User) -> str:
+    raw = generate_opaque_token(32)
+    db.add(
+        EmailVerificationToken(
+            user_id=user.id,
+            token_hash=hash_token(raw),
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
+        )
+    )
+    return raw
 
 
 @router.post(
@@ -112,10 +154,14 @@ def _issue_session_tokens(
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(rate_limit("register", max_requests=10, window_seconds=60))],
 )
-def register_user(user_in: UserCreate, db: Session = Depends(get_db)):
+def register_user(
+    user_in: UserCreate,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     """Register a new central ANVIL ID account."""
     normalized_email = user_in.email.lower().strip()
-    if not EMAIL_REGEX.match(normalized_email):
+    if len(normalized_email) > 255 or not EMAIL_REGEX.match(normalized_email):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Please enter a valid email address.",
@@ -125,44 +171,40 @@ def register_user(user_in: UserCreate, db: Session = Depends(get_db)):
     if strength_err:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=strength_err)
 
-    existing = db.query(User).filter(User.email == normalized_email).first()
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email already exists.",
-        )
+    duplicate = HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="An account with this email already exists.",
+    )
+    if db.query(User.id).filter(User.email == normalized_email).first():
+        raise duplicate
 
     anvil_id = generate_anvil_id()
-    while db.query(User).filter(User.anvil_id == anvil_id).first():
+    while db.query(User.id).filter(User.anvil_id == anvil_id).first():
         anvil_id = generate_anvil_id()
 
+    full_name = (user_in.full_name or "").strip()[:255]
     user = User(
         anvil_id=anvil_id,
         email=normalized_email,
         hashed_password=hash_password(user_in.password),
-        full_name=(user_in.full_name or "").strip(),
+        full_name=full_name,
         is_active=True,
         email_verified=False,
     )
     db.add(user)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # A simultaneous registration won the race; the unique index is the final arbiter.
+        db.rollback()
+        raise duplicate from None
 
-    profile = UserProfile(
-        user_id=user.id,
-        display_name=user.full_name or normalized_email.split("@")[0],
-    )
-    db.add(profile)
-
-    raw_verify = generate_opaque_token(32)
-    evt = EmailVerificationToken(
-        user_id=user.id,
-        token_hash=hash_token(raw_verify),
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
-    )
-    db.add(evt)
-
+    db.add(UserProfile(user_id=user.id, display_name=full_name or normalized_email.split("@")[0]))
+    raw_verify = _issue_verification_token(db, user)
     db.commit()
     db.refresh(user)
+
+    background.add_task(email_service.send_verification_email, user.email, raw_verify)
     return user
 
 
@@ -179,7 +221,7 @@ def login_user(
     """Authenticate user against central ANVIL ID and issue access + refresh tokens."""
     normalized_email = credentials.email.lower().strip()
     user = db.query(User).filter(User.email == normalized_email).first()
-    if not user or not user.hashed_password or not verify_password(credentials.password, user.hashed_password):
+    if not verify_password(credentials.password, user.hashed_password if user else None):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password.",
@@ -191,6 +233,9 @@ def login_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is deactivated.",
         )
+
+    if password_needs_rehash(user.hashed_password):
+        user.hashed_password = hash_password(credentials.password)
 
     platform = credentials.platform if credentials.platform in ("website", "extension") else "website"
     access_token, raw_refresh = _issue_session_tokens(
@@ -225,37 +270,38 @@ def refresh_tokens(
     db: Session = Depends(get_db),
 ):
     """Rotate refresh token; revoke entire token family on reuse detection."""
-    raw_refresh = body.refresh_token or request.cookies.get("anvil_refresh_token")
+    raw_refresh = body.refresh_token
     if not raw_refresh:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token required.")
+        raw_refresh = request.cookies.get(REFRESH_COOKIE)
+        if not raw_refresh:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token required.")
+        reject_cross_site_cookie_use(request)
 
-    token_hash = hash_token(raw_refresh)
-    rt = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
+    rt = db.query(RefreshToken).filter(RefreshToken.token_hash == hash_token(raw_refresh)).first()
     if not rt:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token.")
+        return _refresh_denied("Invalid refresh token.")
 
     now = datetime.now(timezone.utc)
-    if rt.revoked_at is not None:
-        # Reuse detected: revoke entire family
-        db.query(RefreshToken).filter(
-            RefreshToken.family_id == rt.family_id,
-            RefreshToken.revoked_at.is_(None),
-        ).update({"revoked_at": now})
-        db.commit()
-        _clear_auth_cookies(response)
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token reuse detected.")
+    if rt.revoked_at is None and _to_utc(rt.expires_at) <= now:
+        return _refresh_denied("Refresh token expired.")
 
-    if _to_utc(rt.expires_at) <= now:
-        rt.revoked_at = now
+    # Claim the token atomically: of two simultaneous requests, exactly one can rotate it.
+    claimed = (
+        db.query(RefreshToken)
+        .filter(RefreshToken.id == rt.id, RefreshToken.revoked_at.is_(None))
+        .update({"revoked_at": now}, synchronize_session=False)
+    )
+    if not claimed:
+        # The token was already used or revoked: treat it as stolen and end the whole session.
+        _revoke_sessions(db, family_id=rt.family_id)
         db.commit()
-        _clear_auth_cookies(response)
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token expired.")
+        return _refresh_denied("Refresh token reuse detected.")
 
     user = db.query(User).filter(User.id == rt.user_id).first()
     if not user or not user.is_active:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account inactive.")
+        db.commit()
+        return _refresh_denied("User account inactive.")
 
-    rt.revoked_at = now
     new_access, new_refresh = _issue_session_tokens(
         db=db,
         user=user,
@@ -279,24 +325,24 @@ def refresh_tokens(
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout_current_session(
+    request: Request,
+    response: Response,
     body: Optional[LogoutRequest] = None,
-    request: Request = None,  # type: ignore
-    response: Response = None,  # type: ignore
     db: Session = Depends(get_db),
 ):
-    """Revoke the current session's refresh token and clear cookies."""
-    raw_refresh = (body.refresh_token if body else None) or (
-        request.cookies.get("anvil_refresh_token") if request else None
-    )
+    """End the current session and clear cookies. Its access tokens stop working immediately."""
+    raw_refresh = body.refresh_token if body else None
+    if not raw_refresh:
+        raw_refresh = request.cookies.get(REFRESH_COOKIE)
+        if raw_refresh:
+            reject_cross_site_cookie_use(request)
     if raw_refresh:
         rt = db.query(RefreshToken).filter(RefreshToken.token_hash == hash_token(raw_refresh)).first()
-        if rt and rt.revoked_at is None:
-            rt.revoked_at = datetime.now(timezone.utc)
+        if rt:
+            _revoke_sessions(db, family_id=rt.family_id)
             db.commit()
 
-    if response is not None:
-        _clear_auth_cookies(response)
-    return None
+    _clear_auth_cookies(response)
 
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
@@ -305,15 +351,10 @@ def logout_all_sessions(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Revoke all active website and extension sessions for the current user."""
-    now = datetime.now(timezone.utc)
-    db.query(RefreshToken).filter(
-        RefreshToken.user_id == current_user.id,
-        RefreshToken.revoked_at.is_(None),
-    ).update({"revoked_at": now})
+    """End every website and extension session for the current user."""
+    _revoke_sessions(db, user_id=current_user.id)
     db.commit()
     _clear_auth_cookies(response)
-    return None
 
 
 @router.get("/me", response_model=UserResponse)
@@ -324,12 +365,14 @@ def get_current_user_profile(current_user: User = Depends(get_current_user)):
 
 @router.get("/sessions", response_model=List[SessionResponse])
 def list_active_sessions(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """List active refresh-token sessions for the current user."""
     now = datetime.now(timezone.utc)
-    return (
+    current_sid = request.state.auth_payload["sid"]
+    sessions = (
         db.query(RefreshToken)
         .filter(
             RefreshToken.user_id == current_user.id,
@@ -339,9 +382,16 @@ def list_active_sessions(
         .order_by(RefreshToken.created_at.desc())
         .all()
     )
+    return [
+        SessionResponse.model_validate(s).model_copy(update={"is_current": s.family_id == current_sid})
+        for s in sessions
+    ]
 
 
-@router.post("/verify-email")
+@router.post(
+    "/verify-email",
+    dependencies=[Depends(rate_limit("verify_email", max_requests=10, window_seconds=60))],
+)
 def verify_email(body: VerifyEmailRequest, db: Session = Depends(get_db)):
     token_hash = hash_token(body.token)
     evt = db.query(EmailVerificationToken).filter(EmailVerificationToken.token_hash == token_hash).first()
@@ -363,26 +413,29 @@ def verify_email(body: VerifyEmailRequest, db: Session = Depends(get_db)):
     "/resend-verification",
     dependencies=[Depends(rate_limit("resend_verification", max_requests=5, window_seconds=60))],
 )
-def resend_verification(body: ResendVerificationRequest, db: Session = Depends(get_db)):
+def resend_verification(
+    body: ResendVerificationRequest,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     normalized = body.email.lower().strip()
     user = db.query(User).filter(User.email == normalized).first()
-    if user and not user.email_verified:
-        raw_verify = generate_opaque_token(32)
-        evt = EmailVerificationToken(
-            user_id=user.id,
-            token_hash=hash_token(raw_verify),
-            expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
-        )
-        db.add(evt)
+    if user and user.is_active and not user.email_verified:
+        raw_verify = _issue_verification_token(db, user)
         db.commit()
-    return {"message": "If an unverified account exists for that email, verification instructions have been queued."}
+        background.add_task(email_service.send_verification_email, user.email, raw_verify)
+    return {"message": "If an unverified account exists for that email, verification instructions have been sent."}
 
 
 @router.post(
     "/forgot-password",
     dependencies=[Depends(rate_limit("forgot_password", max_requests=5, window_seconds=60))],
 )
-def forgot_password(body: ForgotPasswordRequest, db: Session = Depends(get_db)):
+def forgot_password(
+    body: ForgotPasswordRequest,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     normalized = body.email.lower().strip()
     user = db.query(User).filter(User.email == normalized).first()
     if user and user.is_active:
@@ -394,10 +447,14 @@ def forgot_password(body: ForgotPasswordRequest, db: Session = Depends(get_db)):
         )
         db.add(prt)
         db.commit()
-    return {"message": "If an account exists for that email, password reset instructions have been queued."}
+        background.add_task(email_service.send_password_reset_email, user.email, raw_reset)
+    return {"message": "If an account exists for that email, password reset instructions have been sent."}
 
 
-@router.post("/reset-password")
+@router.post(
+    "/reset-password",
+    dependencies=[Depends(rate_limit("reset_password", max_requests=10, window_seconds=60))],
+)
 def reset_password(body: ResetPasswordRequest, db: Session = Depends(get_db)):
     strength_err = validate_password_strength(body.new_password)
     if strength_err:
@@ -414,11 +471,12 @@ def reset_password(body: ResetPasswordRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
     user.hashed_password = hash_password(body.new_password)
-    prt.used_at = now
-    db.query(RefreshToken).filter(
-        RefreshToken.user_id == user.id,
-        RefreshToken.revoked_at.is_(None),
-    ).update({"revoked_at": now})
+    # Spend every outstanding reset link and end all sessions.
+    db.query(PasswordResetToken).filter(
+        PasswordResetToken.user_id == user.id,
+        PasswordResetToken.used_at.is_(None),
+    ).update({"used_at": now}, synchronize_session=False)
+    _revoke_sessions(db, user_id=user.id)
     db.commit()
     return {"message": "Password reset successfully."}
 
@@ -426,11 +484,16 @@ def reset_password(body: ResetPasswordRequest, db: Session = Depends(get_db)):
 @router.post("/authorize", response_model=AuthorizeResponse)
 def issue_authorization_code(
     body: AuthorizeRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Issue a short-lived, single-use PKCE-bound authorization code for Chrome extension handoff."""
-    if body.code_challenge_method != "S256" or not body.code_challenge:
+    if request.state.auth_payload.get("platform") != "website":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="A website session is required.")
+    if body.client_id != EXTENSION_CLIENT_ID or not is_allowed_redirect_uri(body.redirect_uri):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unknown client or redirect_uri.")
+    if body.code_challenge_method != "S256" or not is_valid_code_challenge(body.code_challenge):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PKCE S256 code_challenge is required.")
 
     raw_code = generate_opaque_token(32)
@@ -461,8 +524,11 @@ def exchange_authorization_code(body: TokenExchangeRequest, db: Session = Depend
     ac = db.query(AuthorizationCode).filter(AuthorizationCode.code_hash == code_hash).first()
     now = datetime.now(timezone.utc)
 
-    if not ac or ac.consumed_at is not None or _to_utc(ac.expires_at) <= now:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired authorization code.")
+    invalid_code = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired authorization code."
+    )
+    if not ac or _to_utc(ac.expires_at) <= now:
+        raise invalid_code
 
     if ac.client_id != body.client_id or ac.redirect_uri != body.redirect_uri:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Client or redirect_uri mismatch.")
@@ -474,12 +540,24 @@ def exchange_authorization_code(body: TokenExchangeRequest, db: Session = Depend
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account inactive.")
 
-    ac.consumed_at = now
+    # Claim the code atomically so it can be exchanged only once.
+    claimed = (
+        db.query(AuthorizationCode)
+        .filter(AuthorizationCode.id == ac.id, AuthorizationCode.consumed_at.is_(None))
+        .update({"consumed_at": now}, synchronize_session=False)
+    )
+    if not claimed:
+        # Replayed code: also end the session created by its first use (RFC 6749, 4.1.2).
+        _revoke_sessions(db, family_id=ac.id)
+        db.commit()
+        raise invalid_code
+
     access_token, raw_refresh = _issue_session_tokens(
         db=db,
         user=user,
         platform="extension",
         device_info="Chrome Extension",
+        family_id=ac.id,
     )
     db.commit()
 

@@ -16,8 +16,9 @@ Robust, high-performance, and beginner-readable backend powering the **Anvil Chr
   - **Bookmarks**: Mode-differentiated unified bookmarks.
   - **Study Analytics**: Real duration tracking, active streaks, and mastery stats.
 - **Security & Auth**:
-  - Password hashing with `bcrypt` (compatible with Python 3.13 without deprecated `crypt` dependencies).
-  - JWT Bearer authentication (`/api/auth/register`, `/api/auth/login`, `/api/auth/me`).
+  - Argon2id password hashing (older bcrypt hashes are upgraded at the next login).
+  - 15-minute JWT access tokens and rotating, single-use refresh tokens with reuse detection.
+  - One ANVIL ID for the website and the extension, connected with Authorization Code + PKCE.
   - Optional auth support so extension users can operate in guest mode or synced account mode.
 - **AI Abstraction**: Clean provider interface (`gemini` / `openai`). When an external API key is unconfigured, endpoints return a clean HTTP 503 rather than fake/mock data.
 - **Zero Mock Data Policy**: Empty database states return empty arrays (`[]`), adhering strictly to real persistent application state.
@@ -42,6 +43,9 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+If the project is inside OneDrive, create the virtual environment outside it. OneDrive can offload
+package files, which then fail to load with `OSError: [Errno 22]`.
+
 ### 3. Configure Environment Variables
 
 Copy `.env.example` to `.env`:
@@ -50,28 +54,7 @@ Copy `.env.example` to `.env`:
 cp .env.example .env
 ```
 
-Edit `.env` to configure your PostgreSQL connection string:
-
-```ini
-# PostgreSQL (Default)
-DATABASE_URL=postgresql+psycopg://postgres:your_password@localhost:5432/anvil_db
-
-# Or SQLite for quick local development
-# DATABASE_URL=sqlite:///./anvil.db
-
-# JWT Security
-SECRET_KEY=your-secure-secret-key-at-least-32-characters
-ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=1440
-
-# Allowed CORS Origins
-CORS_ORIGINS=http://localhost:5173,http://localhost:3000,chrome-extension://*
-
-# AI Provider (Optional: leave empty if not using external LLM)
-AI_API_KEY=
-AI_PROVIDER=gemini
-AI_MODEL=gemini-1.5-flash
-```
+Set at least `DATABASE_URL` and `SECRET_KEY`. Every setting is described in `.env.example`.
 
 ### 4. PostgreSQL Database Setup
 
@@ -81,7 +64,15 @@ Create the database in PostgreSQL if it doesn't already exist:
 CREATE DATABASE anvil_db;
 ```
 
-SQLAlchemy automatically creates all tables on server startup.
+Then apply the migrations, now and after every update that adds one:
+
+```powershell
+python -m alembic upgrade head
+```
+
+The server never creates or changes tables itself. If the schema is behind the code, it logs an error at
+startup and `/health/ready` returns 503. Validate migrations on a Neon branch before production by pointing
+`DIRECT_DATABASE_URL` at that branch.
 
 ### 5. Run the Server
 
@@ -109,8 +100,11 @@ Once the server is running, visit:
 Run the automated pytest suite:
 
 ```powershell
-pytest -v
+python -m pytest -v
 ```
+
+By default this uses a temporary SQLite database. Set `TEST_DATABASE_URL` to an empty **local** PostgreSQL
+database to include the PostgreSQL-only migration and concurrency tests. Never point it at Neon production.
 
 The test suite validates:
 - Health and status endpoints
@@ -124,11 +118,10 @@ The test suite validates:
 
 ## 🔌 Connecting to the Anvil Chrome Extension
 
-1. Open the Anvil Side Panel in Chrome.
-2. Click the **Settings** gear icon in the top header.
-3. In **Backend API URL**, enter:
-   ```
-   http://localhost:8000
-   ```
-4. Click **Save Settings**.
-5. All notes, bookmarks, flashcards, questions, and progress now sync directly to your local FastAPI backend and database!
+1. Start this server on `http://127.0.0.1:8000`, and the website with `npm run dev` in `anvil-website/`
+   (`http://localhost:3000`).
+2. Build the extension with `npm run build` in `frontend/` and load `frontend/dist` in `chrome://extensions`.
+3. Open the side panel and choose **Sign In**. The website opens, and the extension connects when you log in.
+
+The extension uses `http://127.0.0.1:8000` unless `VITE_API_BASE_URL` or **Settings > Backend API URL** says
+otherwise.

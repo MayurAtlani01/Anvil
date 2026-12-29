@@ -1,3 +1,12 @@
+import pytest
+
+
+@pytest.fixture
+def client(auth_client):
+    """These flows use private endpoints, so every test runs as its own signed-in user."""
+    return auth_client
+
+
 def test_mode_isolation_exam_vs_interview(client):
     # 1. Create an Exam question
     exam_q = client.post(

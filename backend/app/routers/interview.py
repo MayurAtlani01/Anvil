@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.database import get_db
 from app.db.models import Bookmark, InterviewSession, ProgressEntry, Question, ResumeAnalysis, User
-from app.dependencies.auth import get_current_user
+from app.dependencies.auth import get_current_user, get_optional_user
 from app.schemas.bookmarks import BookmarkResponse
 from app.schemas.exam import QuestionCreate, QuestionResponse
 from app.schemas.interview import (
@@ -26,6 +26,25 @@ from app.schemas.interview import (
 from app.services.ai_service import ai_service
 
 router = APIRouter(prefix="/api/interview", tags=["Interview Mode"])
+
+
+def _visible_questions(query, current_user: Optional[User]):
+    """Interview questions the caller may see: curated ones (no owner) and their own."""
+    query = query.filter(Question.mode == "interview")
+    if not current_user:
+        return query.filter(Question.user_id.is_(None))
+    return query.filter((Question.user_id.is_(None)) | (Question.user_id == current_user.id))
+
+
+def _owned_question(db: Session, id: str, current_user: User) -> Question:
+    q = (
+        db.query(Question)
+        .filter(Question.id == id, Question.mode == "interview", Question.user_id == current_user.id)
+        .first()
+    )
+    if not q:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return q
 
 
 async def extract_text_from_upload(file: UploadFile) -> str:
@@ -130,9 +149,10 @@ def get_interview_questions(
     difficulty: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
 ):
-    """List interview questions isolated strictly to Interview mode."""
-    query = db.query(Question).filter(Question.mode == "interview")
+    """List curated interview questions plus the caller's own."""
+    query = _visible_questions(db.query(Question), current_user)
 
     cat = category
     if not cat and roundId:
@@ -192,9 +212,7 @@ def update_interview_question(
     current_user: User = Depends(get_current_user),
 ):
     """Update an interview question."""
-    q = db.query(Question).filter(Question.id == id, Question.mode == "interview").first()
-    if not q:
-        raise HTTPException(status_code=404, detail="Question not found")
+    q = _owned_question(db, id, current_user)
 
     q.title = q_in.title
     q.prompt = q_in.prompt
@@ -219,24 +237,28 @@ def delete_interview_question(
     current_user: User = Depends(get_current_user),
 ):
     """Delete an interview question."""
-    q = db.query(Question).filter(Question.id == id, Question.mode == "interview").first()
-    if not q:
-        raise HTTPException(status_code=404, detail="Question not found")
+    q = _owned_question(db, id, current_user)
     db.delete(q)
     db.commit()
     return None
 
 
 @router.get("/categories", response_model=List[str])
-def get_interview_categories(db: Session = Depends(get_db)):
+def get_interview_categories(
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
     """Retrieve distinct categories present in actual interview questions."""
-    rows = db.query(Question.category).filter(Question.mode == "interview").distinct().all()
+    rows = _visible_questions(db.query(Question.category), current_user).distinct().all()
     categories = sorted(list({r[0] for r in rows if r[0]}))
     return categories if categories else ["technical", "dsa", "system_design", "hr"]
 
 
 @router.get("/rounds", response_model=List[InterviewRoundResponse])
-def get_rounds_compat(db: Session = Depends(get_db)):
+def get_rounds_compat(
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
     """Dynamic track listings derived from actual questions in the database."""
     base_tracks = [
         {"id": "dsa", "title": "Data Structures & Algorithms", "category": "dsa", "desc": "Algorithmic problem-solving and complexity analysis.", "time": 35, "diff": "medium", "icon": "Binary"},
@@ -246,7 +268,7 @@ def get_rounds_compat(db: Session = Depends(get_db)):
     ]
     results = []
     for t in base_tracks:
-        cnt = db.query(Question).filter(Question.mode == "interview", Question.category == t["category"]).count()
+        cnt = _visible_questions(db.query(Question), current_user).filter(Question.category == t["category"]).count()
         results.append(
             InterviewRoundResponse(
                 id=f"round-{t['id']}",
@@ -282,13 +304,13 @@ async def start_interview_session(
     # 1. If explicit question IDs provided, load them
     if body.questionIds:
         questions = (
-            db.query(Question)
-            .filter(Question.mode == "interview", Question.id.in_(body.questionIds))
+            _visible_questions(db.query(Question), current_user)
+            .filter(Question.id.in_(body.questionIds))
             .all()
         )
     else:
         # 2. Query available questions from DB
-        q_query = db.query(Question).filter(Question.mode == "interview")
+        q_query = _visible_questions(db.query(Question), current_user)
         if category and category.lower() != "all":
             q_query = q_query.filter(Question.category.ilike(category.strip()))
         if body.difficulty and body.difficulty.lower() != "all":
@@ -462,7 +484,10 @@ def finish_interview_session(
     current_user: User = Depends(get_current_user),
 ):
     """Finish the session and compute cumulative score from actual evaluations."""
-    session = db.query(InterviewSession).filter(InterviewSession.id == id).first()
+    session = db.query(InterviewSession).filter(
+        InterviewSession.id == id,
+        InterviewSession.user_id == current_user.id,
+    ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 

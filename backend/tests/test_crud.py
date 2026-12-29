@@ -1,3 +1,12 @@
+import pytest
+
+
+@pytest.fixture
+def client(auth_client):
+    """These flows use private endpoints, so every test runs as its own signed-in user."""
+    return auth_client
+
+
 def test_bookmarks_crud_flow(client):
     # Empty state returns empty list (NO MOCK DATA)
     empty_res = client.get("/api/bookmarks")
@@ -111,3 +120,10 @@ def test_flashcards_and_sm2_flow(client):
 
     # Delete flashcard
     assert client.delete(f"/api/flashcards/{fc_id}").status_code == 204
+
+
+def test_annotation_with_null_color_uses_default(client):
+    url = "https://example.com/null-color"
+    created = client.post("/api/annotations", json={"url": url, "text": "kept", "color": None})
+    assert created.status_code == 201 and created.json()["color"] == "yellow"
+    assert client.get("/api/annotations", params={"url": url}).status_code == 200

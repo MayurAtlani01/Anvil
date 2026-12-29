@@ -91,4 +91,4 @@ class SessionResponse(BaseModel):
     device_info: Optional[str] = None
     created_at: datetime
     expires_at: datetime
-    revoked_at: Optional[datetime] = None
+    is_current: bool = False

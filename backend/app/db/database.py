@@ -3,16 +3,23 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from app.core.config import settings
 
-db_url = settings.DATABASE_URL
-if db_url.startswith("postgres://"):
-    db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
-elif db_url.startswith("postgresql://") and not db_url.startswith("postgresql+"):
-    db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
+
+def normalize_database_url(url: str) -> str:
+    """Select the psycopg 3 driver for plain postgres:// and postgresql:// URLs."""
+    url = url.strip()
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+db_url = normalize_database_url(settings.DATABASE_URL)
 
 connect_args = {}
 engine_kwargs = {
     "pool_pre_ping": True,
-    "echo": settings.DEBUG and False,
+    # Never echo bound parameters (emails, hashes) into logs or tracebacks.
+    "hide_parameters": True,
 }
 if db_url.startswith("sqlite"):
     connect_args["check_same_thread"] = False
@@ -39,10 +46,3 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
-
-
-def init_db() -> None:
-    """Create all database tables if they do not exist."""
-    # Import models here so Base.metadata knows about them before create_all
-    import app.db.models  # noqa: F401
-    Base.metadata.create_all(bind=engine)
