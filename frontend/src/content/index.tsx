@@ -924,7 +924,7 @@ let bodyWaitObserver: MutationObserver | null = null;
 let hostObserver: MutationObserver | null = null;
 
 /**
- * Some pages replace their whole body after loading, which would take the button away with it.
+ * Some pages replace the whole document after loading, which would take the button away with it.
  * Put it back, unless a newer version of the extension has already placed its own.
  */
 function keepHostOnPage(host: HTMLElement) {
@@ -939,16 +939,15 @@ function keepHostOnPage(host: HTMLElement) {
       contentMountController.unmountAll();
       return;
     }
-    if (!document.body) return;
+    if (!document.documentElement) return;
     returns += 1;
-    document.body.appendChild(host);
+    document.documentElement.appendChild(host);
     watch();
   });
   const watch = () => {
     observer.disconnect();
     observer.observe(document, { childList: true });
     observer.observe(document.documentElement, { childList: true });
-    observer.observe(document.body, { childList: true });
   };
   watch();
   hostObserver = observer;
@@ -989,7 +988,8 @@ function initContentScript() {
   host.id = SHADOW_HOST_ID;
   host.style.cssText =
     'display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 100% !important; height: 100% !important; z-index: 2147483647 !important; pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: none !important; background: transparent !important;';
-  document.body.appendChild(host);
+  // Not in the body: a page that moves, hides or empties its body would take the button along.
+  document.documentElement.appendChild(host);
 
   const shadowRoot = host.attachShadow({ mode: 'open' });
 
@@ -1007,7 +1007,7 @@ function initContentScript() {
     unmount: () => reactRoot.unmount(),
   });
   keepHostOnPage(host);
-  console.log('[Anvil Content] Successfully mounted Reading Mode to document.body');
+  console.log('[Anvil Content] Successfully mounted the page tools');
 }
 
 // Execute once cleanly without double-mounting on DOMContentLoaded

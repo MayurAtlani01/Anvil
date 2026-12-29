@@ -1,3 +1,4 @@
+import { allowsPageButton, injectContentScript, pingContentScript } from '@/utils/pageButton';
 import { AnvilMessage } from '@/messaging/types';
 import { pageUrl } from '@/config/pageUrl';
 import { registerAuthMessages } from './authMessages';
@@ -201,36 +202,14 @@ function closeSidePanelHelper(sendResponse?: (res: any) => void) {
   if (sendResponse) sendResponse({ success: true, closed: true, state: 'closed' });
 }
 
-function pingContentScript(tabId: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    chrome.tabs.sendMessage(tabId, { type: 'PING' }, (response) => {
-      resolve(!chrome.runtime.lastError && Boolean(response?.alive));
-    });
-  });
-}
-
-async function injectContentScript(tabId: number) {
-  const manifest = chrome.runtime.getManifest();
-  const file = manifest.content_scripts?.[0]?.js?.[0];
-  if (!file) return;
-  try {
-    await chrome.scripting.executeScript({ target: { tabId }, files: [file] });
-  } catch (err) {
-    // Fails on internal chrome:// pages, webstore, etc. — expected
-    console.warn('[Anvil Background] could not inject content script:', err);
-  }
-}
-
 /**
  * Chrome adds the button only to pages opened after an install or update. Tabs that were already
  * open would show nothing, or an old button that no longer works, until they are refreshed.
  */
 async function injectIntoOpenTabs() {
-  const excluded = chrome.runtime.getManifest().content_scripts?.[0]?.exclude_matches ?? [];
   const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
   for (const tab of tabs) {
-    const isExcluded = excluded.some((pattern) => tab.url?.startsWith(pattern.replace(/\*$/, '')));
-    if (tab.id && !tab.discarded && !isExcluded) await injectContentScript(tab.id);
+    if (tab.id && !tab.discarded && allowsPageButton(tab.url)) await injectContentScript(tab.id);
   }
 }
 
