@@ -2,9 +2,10 @@ from abc import ABC, abstractmethod
 import asyncio
 from collections import deque
 from dataclasses import dataclass
+import ipaddress
 import math
 import time
-from typing import Deque, Dict, Optional, Tuple
+from typing import Deque, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 from fastapi import Depends, HTTPException, Request, Response, status
 
@@ -88,6 +89,8 @@ class InMemoryRateLimiter(RateLimiter):
             q.append(now)
             remaining = max(0, limit - len(q))
             reset_epoch = int(math.ceil(now + window_seconds))
+            if len(self._buckets) > 256:
+                self._prune_unlocked(now, window_seconds)
             return RateLimitResult(
                 allowed=True,
                 limit=limit,
@@ -95,6 +98,21 @@ class InMemoryRateLimiter(RateLimiter):
                 reset_epoch=reset_epoch,
                 retry_after=0,
             )
+
+    def _prune_unlocked(self, now: float, max_age_seconds: float) -> int:
+        cutoff = now - float(max_age_seconds)
+        stale_keys = []
+        for k, q in self._buckets.items():
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if not q:
+                stale_keys.append(k)
+        for k in stale_keys:
+            self._buckets.pop(k, None)
+        return len(stale_keys)
+
+    def prune_expired(self, max_age_seconds: float = 300.0) -> int:
+        return self._prune_unlocked(time.time(), max_age_seconds)
 
     async def ping(self) -> bool:
         return True
@@ -301,6 +319,38 @@ def get_policy_limit(policy: str) -> Tuple[int, int]:
     return mapping.get(policy, (settings.RATE_LIMIT_READ_PER_MIN, 60))
 
 
+def _ip_in_trusted_proxies(peer_ip: str, trusted_proxies: List[str]) -> bool:
+    if not peer_ip or not trusted_proxies:
+        return False
+    for entry in trusted_proxies:
+        if peer_ip == entry:
+            return True
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+            if ipaddress.ip_address(peer_ip) in net:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def extract_client_ip(request: Request, trusted_proxies: Optional[List[str]] = None) -> str:
+    """Resolve client IP from X-Forwarded-For ONLY when peer is an explicitly configured proxy."""
+    peer = request.client.host if request.client else "unknown"
+    proxies = trusted_proxies if trusted_proxies is not None else list(settings.RATE_LIMIT_TRUSTED_PROXIES or [])
+    if not _ip_in_trusted_proxies(peer, proxies):
+        return peer
+
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if not xff:
+        return peer
+    hops = [h.strip() for h in xff.split(",") if h.strip()]
+    for hop in reversed(hops):
+        if not _ip_in_trusted_proxies(hop, proxies):
+            return hop
+    return hops[0] if hops else peer
+
+
 def rate_limit(policy: str):
     """FastAPI dependency enforcing endpoint-specific limits by verified user_id or hashed client IP."""
 
@@ -313,7 +363,7 @@ def rate_limit(policy: str):
             return
 
         limit, window = get_policy_limit(policy)
-        client_host = request.client.host if request.client else "unknown"
+        client_host = extract_client_ip(request)
         identity = f"usr:{user_id}" if user_id else f"ip:{hash_client_ip(client_host)}"
         limiter = get_rate_limiter()
         result = await limiter.check(f"{policy}:{identity}", limit=limit, window_seconds=window)

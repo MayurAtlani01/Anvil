@@ -56,8 +56,8 @@ class OverallFeedback(BaseModel):
 
 
 class AnswerSubmitRequest(BaseModel):
-    questionId: str = Field(..., alias="questionId")
-    answerText: str = Field(..., alias="answerText")
+    questionId: str = Field(..., alias="questionId", min_length=1, max_length=120)
+    answerText: str = Field(..., alias="answerText", min_length=1, max_length=15000)
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -78,9 +78,9 @@ class InterviewSessionResponse(BaseModel):
 
 
 class ResumeAnalyzeRequest(BaseModel):
-    fileName: str = Field(..., alias="fileName")
-    fileContent: str = Field(..., alias="fileContent")
-    targetRole: Optional[str] = Field(None, alias="targetRole")
+    fileName: str = Field(..., alias="fileName", min_length=1, max_length=255)
+    fileContent: str = Field(..., alias="fileContent", min_length=10, max_length=30000)
+    targetRole: Optional[str] = Field(None, alias="targetRole", max_length=128)
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -102,11 +102,11 @@ class ResumeAnalysisResponse(BaseModel):
 
 
 class QuestionGenerateRequest(BaseModel):
-    content: Optional[str] = None  # Text/document context or prompt
-    imageBase64: Optional[str] = Field(None, alias="imageBase64")  # Base64 screen capture or image
-    category: Optional[str] = "technical"
+    content: Optional[str] = Field(None, max_length=15000)  # Text/document context or prompt
+    imageBase64: Optional[str] = Field(None, alias="imageBase64", max_length=10_000_000)  # Base64 screen capture or image
+    category: Optional[str] = Field("technical", max_length=64)
     difficulty: Optional[DifficultyLevel] = "medium"
-    count: Optional[int] = 3
+    count: Optional[int] = Field(3, ge=1, le=15)
 
     model_config = ConfigDict(populate_by_name=True)
 

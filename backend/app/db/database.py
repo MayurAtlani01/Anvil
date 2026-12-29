@@ -44,41 +44,47 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
-def init_db() -> None:
-    """Verify or initialize local development schema strictly through Alembic.
-
-    Never runs competing custom DDL alongside an Alembic-managed database, and never
-    auto-mutates non-SQLite/production databases at application startup.
-    """
-    inspector = inspect(engine)
+def check_or_init_engine(target_engine, target_url: str, alembic_dir: Path | None = None) -> str:
+    """Verify or initialize local SQLite database strictly via Alembic; warn clearly on unstamped DBs."""
+    inspector = inspect(target_engine)
     existing_tables = set(inspector.get_table_names())
 
     if "alembic_version" in existing_tables:
-        with engine.connect() as conn:
+        with target_engine.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
         logger.info("Database schema managed by Alembic (revision=%s).", rev)
-        return
+        return "alembic_present"
 
-    if db_url.startswith("sqlite") and not settings.is_production and len(existing_tables) == 0:
+    if target_url.startswith("sqlite") and not settings.is_production and len(existing_tables) == 0:
         from alembic import command
         from alembic.config import Config
 
-        backend_dir = Path(__file__).resolve().parents[2]
+        backend_dir = alembic_dir or Path(__file__).resolve().parents[2]
         cfg = Config(str(backend_dir / "alembic.ini"))
         cfg.set_main_option("script_location", str(backend_dir / "alembic"))
-        cfg.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
+        cfg.set_main_option("sqlalchemy.url", target_url.replace("%", "%%"))
         command.upgrade(cfg, "head")
         logger.info("Bootstrapped empty local SQLite database via Alembic to head.")
-        return
+        return "bootstrapped_alembic"
 
     if "anvil_schema_migrations" in existing_tables:
         logger.warning(
             "Legacy anvil_schema_migrations table detected without alembic_version. "
             "Run 'alembic upgrade head' or perform a controlled development reset."
         )
-        return
+        return "legacy_migrations_warning"
 
     logger.warning(
         "Database is not yet stamped by Alembic (alembic_version missing). "
         "Skipping startup DDL; run 'alembic upgrade head' to initialize schema."
     )
+    return "unstamped_warning"
+
+
+def init_db() -> None:
+    """Verify or initialize local development schema strictly through Alembic.
+
+    Never runs competing custom DDL alongside an Alembic-managed database, and never
+    auto-mutates non-SQLite/production databases at application startup.
+    """
+    check_or_init_engine(engine, db_url)

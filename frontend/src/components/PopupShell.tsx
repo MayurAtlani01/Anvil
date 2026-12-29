@@ -11,12 +11,18 @@ async function getActiveWebTab(): Promise<chrome.tabs.Tab | null> {
   if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.query) return null;
   return new Promise((resolve) => {
     try {
-      chrome.tabs.query({ active: true }, (tabs) => {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         if (chrome.runtime.lastError) {
           resolve(null);
           return;
         }
-        resolve(tabs && tabs.length ? tabs[0] : null);
+        if (tabs && tabs.length) {
+          resolve(tabs[0]);
+          return;
+        }
+        chrome.tabs.query({ active: true, lastFocusedWindow: true }, (fallbackTabs) => {
+          resolve(fallbackTabs && fallbackTabs.length ? fallbackTabs[0] : null);
+        });
       });
     } catch {
       resolve(null);
@@ -76,8 +82,11 @@ export const PopupShell: React.FC = () => {
   };
 
   const handleOpenSettings = async () => {
-    setMode('reading', 'notes');
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.set) {
+      await chrome.storage.session.set({ anvil_open_settings: true }).catch(() => {});
+    }
     await handleOpenFullPanel();
+    await sendRuntimeMessage({ type: 'OPEN_SETTINGS' as any }).catch(() => {});
   };
 
   return (

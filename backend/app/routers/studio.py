@@ -54,7 +54,7 @@ from app.schemas.studio import (
     TopicAnalyticsItem,
 )
 from app.services.ai_quota_service import reconcile_ai_quota, reserve_ai_quota
-from app.services.ai_service import ai_service
+from app.services.ai_service import ai_service, empty_usage, merge_usage
 from app.services.exam_studio_service import (
     AI_EVAL_DISCLAIMER,
     evaluate_question_answer_with_ai,
@@ -62,8 +62,13 @@ from app.services.exam_studio_service import (
     get_studio_capabilities,
     inspect_study_resource_pdf,
     process_handwritten_answer_sheet,
+    validate_studio_mock_exam_scope,
 )
-from app.services.file_storage import get_file_storage, validate_pdf_payload
+from app.services.file_storage import (
+    build_content_disposition,
+    get_file_storage,
+    validate_pdf_payload,
+)
 from app.services.idempotency_service import (
     begin_idempotent_operation,
     complete_idempotent_operation,
@@ -322,6 +327,20 @@ def create_subject(
     return subj
 
 
+def _cleanup_orphaned_workspace_files(db: Session, workspace_id: str) -> None:
+    """Remove only verified orphaned files belonging to workspace_id not referenced in DB."""
+    storage = get_file_storage()
+    if not hasattr(storage, "list_orphaned_keys"):
+        return
+    res_keys = [r[0] for r in db.query(StudioResource.storage_key).all() if r[0]]
+    att_keys = [a[0] for a in db.query(ExamAttempt.answer_sheet_storage_key).all() if a[0]]
+    known_keys = set(res_keys) | set(att_keys)
+    prefix = f"{workspace_id}/"
+    for orphan_key in storage.list_orphaned_keys(known_keys):
+        if orphan_key.startswith(prefix):
+            storage.delete(orphan_key)
+
+
 @router.delete("/subjects/{subject_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(rate_limit("read"))])
 def delete_subject(
     subject_id: str,
@@ -338,6 +357,7 @@ def delete_subject(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
     db.delete(subj)
     db.commit()
+    _cleanup_orphaned_workspace_files(db, auth.workspace_id)
 
 
 # ==========================================
@@ -387,7 +407,12 @@ async def upload_study_resource(
     db: Session = Depends(get_db),
 ):
     allowed_types = {"syllabus", "pyq", "question_bank", "notes", "study_material"}
-    clean_type = resource_type if resource_type in allowed_types else "study_material"
+    if resource_type not in allowed_types:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid resource_type '{resource_type}'. Must be one of: {', '.join(sorted(allowed_types))}.",
+        )
+    clean_type = resource_type
 
     if exam_year is not None and not (1950 <= exam_year <= 2100):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="exam_year must be between 1950 and 2100.")
@@ -478,8 +503,9 @@ def update_resource_metadata(
     if not resource:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study resource not found.")
 
-    if body.subjectId is not None:
-        if body.subjectId == "":
+    fields_set = body.model_fields_set
+    if "subjectId" in fields_set:
+        if not body.subjectId:
             resource.subject_id = None
         else:
             sid = _validate_resource_id(body.subjectId, "subjectId")
@@ -491,23 +517,23 @@ def update_resource_metadata(
             if not subj:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
             resource.subject_id = sid
-    if body.resourceType is not None:
+    if "resourceType" in fields_set and body.resourceType is not None:
         resource.resource_type = body.resourceType
-    if body.university is not None:
-        resource.university = body.university.strip() or None
-    if body.course is not None:
-        resource.course = body.course.strip() or None
-    if body.semester is not None:
-        resource.semester = body.semester.strip() or None
-    if body.examYear is not None:
+    if "university" in fields_set:
+        resource.university = body.university.strip() or None if body.university else None
+    if "course" in fields_set:
+        resource.course = body.course.strip() or None if body.course else None
+    if "semester" in fields_set:
+        resource.semester = body.semester.strip() or None if body.semester else None
+    if "examYear" in fields_set:
         resource.exam_year = body.examYear
-    if body.examType is not None:
-        resource.exam_type = body.examType.strip() or None
-    if body.paperCode is not None:
-        resource.paper_code = body.paperCode.strip() or None
-    if body.extractedChapters is not None:
+    if "examType" in fields_set:
+        resource.exam_type = body.examType.strip() or None if body.examType else None
+    if "paperCode" in fields_set:
+        resource.paper_code = body.paperCode.strip() or None if body.paperCode else None
+    if "extractedChapters" in fields_set and body.extractedChapters is not None:
         resource.extracted_chapters = [c.strip() for c in body.extractedChapters if c.strip()][:50]
-    if body.metadataConfirmed is not None:
+    if "metadataConfirmed" in fields_set and body.metadataConfirmed is not None:
         resource.metadata_confirmed = body.metadataConfirmed
 
     db.commit()
@@ -534,7 +560,7 @@ def download_resource_pdf(
     return Response(
         content=content,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{resource.filename}"'},
+        headers={"Content-Disposition": build_content_disposition(resource.filename, "inline")},
     )
 
 
@@ -552,10 +578,16 @@ def delete_resource(
     )
     if not resource:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
-    storage = get_file_storage()
-    storage.delete(resource.storage_key)
+    storage_key = resource.storage_key
+    other_refs = (
+        db.query(StudioResource)
+        .filter(StudioResource.storage_key == storage_key, StudioResource.id != resource.id)
+        .count()
+    )
     db.delete(resource)
     db.commit()
+    if storage_key and other_refs == 0:
+        get_file_storage().delete(storage_key)
 
 
 # ==========================================
@@ -602,53 +634,30 @@ async def generate_mock_exam(
     if idemp.replayed and idemp.response_body is not None:
         return JSONResponse(status_code=idemp.response_status, content=idemp.response_body)
 
-    subject: Optional[StudioSubject] = None
-    if body.subjectId:
-        sid = _validate_resource_id(body.subjectId, "subjectId")
-        subject = (
-            db.query(StudioSubject)
-            .filter(StudioSubject.id == sid, StudioSubject.workspace_id == auth.workspace_id)
-            .first()
-        )
-        if not subject:
-            fail_idempotent_operation(db, idemp.record_id)
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
-
-    resources: List[StudioResource] = []
-    if body.resourceIds:
-        resources = (
-            db.query(StudioResource)
-            .filter(StudioResource.workspace_id == auth.workspace_id, StudioResource.id.in_(body.resourceIds))
-            .all()
-        )
-    elif subject:
-        resources = (
-            db.query(StudioResource)
-            .filter(StudioResource.workspace_id == auth.workspace_id, StudioResource.subject_id == subject.id)
-            .all()
-        )
-
-    if not resources and not body.focusTopics:
-        fail_idempotent_operation(db, idemp.record_id)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Select at least one uploaded study resource or provide explicit focusTopics to generate a mock paper.",
-        )
-
-    client_ip = hash_client_ip(request.client.host if request and request.client else "unknown")
-    ledger = reserve_ai_quota(
-        db=db,
-        operation_type="mock_exam",
-        provider=ai_service.provider,
-        model=ai_service.model,
-        user_id=auth.user_id,
-        workspace_id=auth.workspace_id,
-        client_ip_hash=client_ip,
-        request_id=request_id_ctx.get("-"),
-    )
-
+    ledger = None
     started = datetime.now(timezone.utc)
     try:
+        subject, resources = validate_studio_mock_exam_scope(
+            db=db,
+            workspace_id=auth.workspace_id,
+            subject_id=body.subjectId,
+            resource_ids=body.resourceIds,
+            focus_topics=body.focusTopics,
+        )
+
+        client_ip = hash_client_ip(request.client.host if request and request.client else "unknown")
+        ledger = reserve_ai_quota(
+            db=db,
+            operation_type="mock_exam",
+            provider=ai_service.provider,
+            model=ai_service.model,
+            user_id=auth.user_id,
+            workspace_id=auth.workspace_id,
+            client_ip_hash=client_ip,
+            request_id=request_id_ctx.get("-"),
+        )
+        started = datetime.now(timezone.utc)
+
         generated, usage = await generate_mock_exam_with_ai(
             req=body,
             resources=resources,
@@ -665,65 +674,66 @@ async def generate_mock_exam(
             output_tokens=usage.get("output_tokens"),
             total_tokens=usage.get("total_tokens"),
         )
+
+        sections_meta = [s.model_dump() for s in body.sectionPattern] if body.sectionPattern else []
+        exam = GeneratedExam(
+            workspace_id=auth.workspace_id,
+            subject_id=subject.id if subject else None,
+            created_by_user_id=auth.user_id,
+            subject_name=subject.name if subject else body.subjectName,
+            title=generated["title"],
+            mode=body.mode,
+            total_marks=generated["totalMarks"],
+            duration_minutes=body.durationMinutes,
+            difficulty=body.difficulty,
+            question_count=generated["questionCount"],
+            source_resource_ids=[r.id for r in resources],
+            sections_meta=sections_meta,
+            include_pyq_inspired=body.includePyqInspired,
+            marking_scheme_confirmed=bool(body.confirmCustomScheme or body.sectionPattern or body.mode == "custom_practice"),
+            marking_scheme_note=generated.get("markingSchemeNote"),
+            status="ready",
+        )
+        db.add(exam)
+        db.flush()
+
+        for q_data in generated["questions"]:
+            db.add(
+                GeneratedExamQuestion(
+                    exam_id=exam.id,
+                    order_index=q_data["orderIndex"],
+                    question_number=q_data["questionNumber"],
+                    section_name=q_data["sectionName"],
+                    question_text=q_data["questionText"],
+                    question_type=q_data["questionType"],
+                    marks=q_data["marks"],
+                    topic=q_data["topic"],
+                    chapter=q_data["chapter"],
+                    difficulty=q_data["difficulty"],
+                    rubric_points=q_data["rubricPoints"],
+                    model_answer_outline=q_data["modelAnswerOutline"],
+                    source_provenance=q_data["sourceProvenance"],
+                    evaluation_supported=q_data["evaluationSupported"],
+                    evaluation_support_note=q_data["evaluationSupportNote"],
+                )
+            )
+
+        db.commit()
+        db.refresh(exam)
+        res_obj = _build_exam_responses_batched(db, [exam])[0]
+        complete_idempotent_operation(
+            db=db,
+            record_id=idemp.record_id,
+            status_code=status.HTTP_201_CREATED,
+            response_body=res_obj.model_dump(mode="json"),
+        )
+        return res_obj
     except Exception:
-        elapsed_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
-        reconcile_ai_quota(db, ledger.id, success=False, processing_ms=elapsed_ms)
+        if ledger is not None:
+            elapsed_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
+            reconcile_ai_quota(db, ledger.id, success=False, processing_ms=elapsed_ms)
         fail_idempotent_operation(db, idemp.record_id)
         raise
-
-    sections_meta = [s.model_dump() for s in body.sectionPattern] if body.sectionPattern else []
-    exam = GeneratedExam(
-        workspace_id=auth.workspace_id,
-        subject_id=subject.id if subject else None,
-        created_by_user_id=auth.user_id,
-        subject_name=subject.name if subject else body.subjectName,
-        title=generated["title"],
-        mode=body.mode,
-        total_marks=generated["totalMarks"],
-        duration_minutes=body.durationMinutes,
-        difficulty=body.difficulty,
-        question_count=generated["questionCount"],
-        source_resource_ids=[r.id for r in resources],
-        sections_meta=sections_meta,
-        include_pyq_inspired=body.includePyqInspired,
-        marking_scheme_confirmed=bool(body.confirmCustomScheme or body.sectionPattern or body.mode == "custom_practice"),
-        marking_scheme_note=generated.get("markingSchemeNote"),
-        status="ready",
-    )
-    db.add(exam)
-    db.flush()
-
-    for q_data in generated["questions"]:
-        db.add(
-            GeneratedExamQuestion(
-                exam_id=exam.id,
-                order_index=q_data["orderIndex"],
-                question_number=q_data["questionNumber"],
-                section_name=q_data["sectionName"],
-                question_text=q_data["questionText"],
-                question_type=q_data["questionType"],
-                marks=q_data["marks"],
-                topic=q_data["topic"],
-                chapter=q_data["chapter"],
-                difficulty=q_data["difficulty"],
-                rubric_points=q_data["rubricPoints"],
-                model_answer_outline=q_data["modelAnswerOutline"],
-                source_provenance=q_data["sourceProvenance"],
-                evaluation_supported=q_data["evaluationSupported"],
-                evaluation_support_note=q_data["evaluationSupportNote"],
-            )
-        )
-
-    db.commit()
-    db.refresh(exam)
-    res_obj = _build_exam_responses_batched(db, [exam])[0]
-    complete_idempotent_operation(
-        db=db,
-        record_id=idemp.record_id,
-        status_code=status.HTTP_201_CREATED,
-        response_body=res_obj.model_dump(mode="json"),
-    )
-    return res_obj
 
 
 @router.get("/exams/{exam_id}", response_model=GeneratedExamResponse, dependencies=[Depends(rate_limit("read"))])
@@ -751,13 +761,28 @@ def update_generated_exam(
     db: Session = Depends(get_db),
 ):
     eid = _validate_resource_id(exam_id, "examId")
-    exam = (
-        db.query(GeneratedExam)
-        .filter(GeneratedExam.id == eid, GeneratedExam.workspace_id == auth.workspace_id)
-        .first()
+    query = db.query(GeneratedExam).filter(
+        GeneratedExam.id == eid,
+        GeneratedExam.workspace_id == auth.workspace_id,
     )
+    # Row lock serializes concurrent attempt creation vs exam structure modification on PostgreSQL
+    if db.bind and db.bind.dialect.name != "sqlite":
+        query = query.with_for_update()
+    exam = query.first()
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found.")
+
+    has_structural_edit = body.questions is not None or body.markingSchemeConfirmed is not None
+    if has_structural_edit:
+        attempt_exists = db.query(ExamAttempt.id).filter(ExamAttempt.exam_id == exam.id).first() is not None
+        if attempt_exists:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Cannot modify exam questions, marks, or marking scheme after an attempt "
+                    "has been started or evaluated. Only harmless metadata such as title may be edited."
+                ),
+            )
 
     if body.title is not None and body.title.strip():
         exam.title = body.title.strip()
@@ -839,11 +864,10 @@ def start_exam_attempt(
     db: Session = Depends(get_db),
 ):
     eid = _validate_resource_id(body.examId, "examId")
-    exam = (
-        db.query(GeneratedExam)
-        .filter(GeneratedExam.id == eid, GeneratedExam.workspace_id == auth.workspace_id)
-        .first()
-    )
+    exam_query = db.query(GeneratedExam).filter(GeneratedExam.id == eid, GeneratedExam.workspace_id == auth.workspace_id)
+    if db.bind and db.bind.dialect.name != "sqlite":
+        exam_query = exam_query.with_for_update()
+    exam = exam_query.first()
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Generated exam not found.")
 
@@ -1033,67 +1057,69 @@ def submit_typed_attempt(
     if idemp.replayed and idemp.response_body is not None:
         return JSONResponse(status_code=idemp.response_status, content=idemp.response_body)
 
-    query = db.query(ExamAttempt).filter(ExamAttempt.id == aid, ExamAttempt.workspace_id == auth.workspace_id)
-    if db.bind and db.bind.dialect.name != "sqlite":
-        query = query.with_for_update()
-    attempt = query.first()
-    if not attempt:
-        fail_idempotent_operation(db, idemp.record_id)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam attempt not found.")
+    try:
+        query = db.query(ExamAttempt).filter(ExamAttempt.id == aid, ExamAttempt.workspace_id == auth.workspace_id)
+        if db.bind and db.bind.dialect.name != "sqlite":
+            query = query.with_for_update()
+        attempt = query.first()
+        if not attempt:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam attempt not found.")
 
-    # Safe idempotent behavior: returning existing submitted/evaluated attempt if already submitted
-    if attempt.status in ("submitted", "evaluating", "evaluated", "needs_review"):
+        # Safe idempotent behavior: returning existing submitted/evaluated attempt if already submitted
+        if attempt.status in ("submitted", "evaluating", "evaluated", "needs_review"):
+            res_obj = _build_attempt_response(db, attempt)
+            complete_idempotent_operation(db, idemp.record_id, 200, res_obj.model_dump(mode="json"))
+            return res_obj
+
+        _ensure_transition(attempt, "submitted")
+        _ensure_deadline_allows_mutation(attempt)
+
+        if body:
+            valid_qids = {
+                q.id
+                for q in db.query(GeneratedExamQuestion).filter(GeneratedExamQuestion.exam_id == attempt.exam_id).all()
+            }
+            existing_rows = db.query(SubmittedAnswer).filter(SubmittedAnswer.attempt_id == attempt.id).all()
+            by_qid = {row.question_id: row for row in existing_rows if row.question_id}
+            for item in body.answers:
+                if item.questionId not in valid_qids:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Question '{item.questionId}' does not belong to this exam.",
+                    )
+                row = by_qid.get(item.questionId)
+                if row:
+                    row.typed_answer = item.typedAnswer or ""
+                    row.is_marked_for_review = item.isMarkedForReview
+                else:
+                    db.add(
+                        SubmittedAnswer(
+                            attempt_id=attempt.id,
+                            question_id=item.questionId,
+                            typed_answer=item.typedAnswer or "",
+                            is_marked_for_review=item.isMarkedForReview,
+                            ocr_confidence="high",
+                            mapping_confidence="high",
+                        )
+                    )
+
+        now = datetime.now(timezone.utc)
+        started = attempt.started_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        attempt.status = "submitted"
+        attempt.submitted_at = now
+        attempt.time_spent_seconds = max(0, int((now - started).total_seconds()))
+        attempt.version = (attempt.version or 1) + 1
+        db.commit()
+        db.refresh(attempt)
+
         res_obj = _build_attempt_response(db, attempt)
         complete_idempotent_operation(db, idemp.record_id, 200, res_obj.model_dump(mode="json"))
         return res_obj
-
-    _ensure_transition(attempt, "submitted")
-    _ensure_deadline_allows_mutation(attempt)
-
-    if body:
-        valid_qids = {
-            q.id
-            for q in db.query(GeneratedExamQuestion).filter(GeneratedExamQuestion.exam_id == attempt.exam_id).all()
-        }
-        existing_rows = db.query(SubmittedAnswer).filter(SubmittedAnswer.attempt_id == attempt.id).all()
-        by_qid = {row.question_id: row for row in existing_rows if row.question_id}
-        for item in body.answers:
-            if item.questionId not in valid_qids:
-                fail_idempotent_operation(db, idemp.record_id)
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Question '{item.questionId}' does not belong to this exam.",
-                )
-            row = by_qid.get(item.questionId)
-            if row:
-                row.typed_answer = item.typedAnswer or ""
-                row.is_marked_for_review = item.isMarkedForReview
-            else:
-                db.add(
-                    SubmittedAnswer(
-                        attempt_id=attempt.id,
-                        question_id=item.questionId,
-                        typed_answer=item.typedAnswer or "",
-                        is_marked_for_review=item.isMarkedForReview,
-                        ocr_confidence="high",
-                        mapping_confidence="high",
-                    )
-                )
-
-    now = datetime.now(timezone.utc)
-    started = attempt.started_at
-    if started.tzinfo is None:
-        started = started.replace(tzinfo=timezone.utc)
-    attempt.status = "submitted"
-    attempt.submitted_at = now
-    attempt.time_spent_seconds = max(0, int((now - started).total_seconds()))
-    attempt.version = (attempt.version or 1) + 1
-    db.commit()
-    db.refresh(attempt)
-
-    res_obj = _build_attempt_response(db, attempt)
-    complete_idempotent_operation(db, idemp.record_id, 200, res_obj.model_dump(mode="json"))
-    return res_obj
+    except Exception:
+        fail_idempotent_operation(db, idemp.record_id)
+        raise
 
 
 @router.post(
@@ -1117,7 +1143,7 @@ async def upload_handwritten_answer_sheet(
     if not attempt:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam attempt not found.")
 
-    if attempt.status in ("submitted", "evaluating", "evaluated"):
+    if attempt.status in ("submitted", "evaluating", "evaluated", "needs_review"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Cannot replace answer sheet when attempt is '{attempt.status}'.",
@@ -1150,10 +1176,11 @@ async def upload_handwritten_answer_sheet(
 
     started_t = datetime.now(timezone.utc)
     try:
-        parsed = await process_handwritten_answer_sheet(
+        parsed, ocr_usage = await process_handwritten_answer_sheet(
             raw_bytes=raw_bytes,
             filename=safe_name,
             exam_questions=questions,
+            return_usage=True,
         )
         elapsed_ms = int((datetime.now(timezone.utc) - started_t).total_seconds() * 1000)
         reconcile_ai_quota(
@@ -1161,9 +1188,9 @@ async def upload_handwritten_answer_sheet(
             ledger.id,
             success=True,
             processing_ms=elapsed_ms,
-            input_tokens=ai_service.last_usage.get("input_tokens"),
-            output_tokens=ai_service.last_usage.get("output_tokens"),
-            total_tokens=ai_service.last_usage.get("total_tokens"),
+            input_tokens=ocr_usage.get("input_tokens"),
+            output_tokens=ocr_usage.get("output_tokens"),
+            total_tokens=ocr_usage.get("total_tokens"),
         )
     except Exception:
         elapsed_ms = int((datetime.now(timezone.utc) - started_t).total_seconds() * 1000)
@@ -1176,20 +1203,46 @@ async def upload_handwritten_answer_sheet(
     storage_key = storage.save_pdf(workspace_id=auth.workspace_id, category="answer_sheets", raw_bytes=raw_bytes)
 
     try:
-        db.query(SubmittedAnswer).filter(SubmittedAnswer.attempt_id == attempt.id).delete()
+        existing_rows = db.query(SubmittedAnswer).filter(SubmittedAnswer.attempt_id == attempt.id).all()
+        typed_by_qid = {}
+        for row in existing_rows:
+            if row.typed_answer and row.typed_answer.strip():
+                row.detected_question_label = None
+                row.ocr_extracted_text = None
+                row.source_pages = []
+                row.ocr_confidence = "high"
+                row.mapping_confidence = "high"
+                row.needs_review = False
+                if row.question_id:
+                    typed_by_qid[row.question_id] = row
+            else:
+                db.delete(row)
+
+        db.flush()
+
         for ans in parsed["answers"]:
-            db.add(
-                SubmittedAnswer(
-                    attempt_id=attempt.id,
-                    question_id=ans["questionId"],
-                    detected_question_label=ans["detectedQuestionLabel"],
-                    ocr_extracted_text=ans["ocrExtractedText"],
-                    source_pages=ans["sourcePages"],
-                    ocr_confidence=ans["ocrConfidence"],
-                    mapping_confidence=ans["mappingConfidence"],
-                    needs_review=bool(ans["needsReview"]),
+            qid = ans["questionId"]
+            existing_typed = typed_by_qid.get(qid) if qid else None
+            if existing_typed is not None:
+                existing_typed.detected_question_label = ans["detectedQuestionLabel"]
+                existing_typed.ocr_extracted_text = ans["ocrExtractedText"]
+                existing_typed.source_pages = ans["sourcePages"]
+                existing_typed.ocr_confidence = ans["ocrConfidence"]
+                existing_typed.mapping_confidence = ans["mappingConfidence"]
+                existing_typed.needs_review = bool(ans["needsReview"])
+            else:
+                db.add(
+                    SubmittedAnswer(
+                        attempt_id=attempt.id,
+                        question_id=qid,
+                        detected_question_label=ans["detectedQuestionLabel"],
+                        ocr_extracted_text=ans["ocrExtractedText"],
+                        source_pages=ans["sourcePages"],
+                        ocr_confidence=ans["ocrConfidence"],
+                        mapping_confidence=ans["mappingConfidence"],
+                        needs_review=bool(ans["needsReview"]),
+                    )
                 )
-            )
 
         attempt.submission_mode = "handwritten_pdf"
         attempt.answer_sheet_storage_key = storage_key
@@ -1229,7 +1282,12 @@ def download_attempt_answer_sheet(
     return Response(
         content=content,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{attempt.answer_sheet_filename or "answer_sheet.pdf"}"'},
+        headers={
+            "Content-Disposition": build_content_disposition(
+                attempt.answer_sheet_filename or "answer_sheet.pdf",
+                "inline",
+            )
+        },
     )
 
 
@@ -1320,18 +1378,6 @@ async def execute_attempt_evaluation(
         )
 
     _ensure_transition(attempt, "evaluating")
-    attempt.status = "evaluating"
-    attempt.last_error = None
-    db.commit()
-
-    grouped_answers: Dict[str, List[SubmittedAnswer]] = {}
-    for ans in answers:
-        if ans.question_id:
-            grouped_answers.setdefault(ans.question_id, []).append(ans)
-
-    # Clear prior evaluation rows on re-evaluation while keeping full audit trail linked properly
-    db.query(EvaluationResult).filter(EvaluationResult.attempt_id == attempt.id).delete()
-    db.flush()
 
     ledger = reserve_ai_quota(
         db=db,
@@ -1343,7 +1389,26 @@ async def execute_attempt_evaluation(
         client_ip_hash=client_ip_hash,
         request_id=request_id,
     )
+
+    attempt.status = "evaluating"
+    attempt.last_error = None
+    db.commit()
+
+    grouped_answers: Dict[str, List[SubmittedAnswer]] = {}
+    for ans in answers:
+        if ans.question_id:
+            grouped_answers.setdefault(ans.question_id, []).append(ans)
+
+    # Preserve historical EvaluationAuditLog rows (reviewer adjustments, student disputes) before clearing old EvaluationResult rows
+    db.query(EvaluationAuditLog).filter(
+        EvaluationAuditLog.attempt_id == attempt.id,
+        EvaluationAuditLog.evaluation_id.isnot(None),
+    ).update({"evaluation_id": None}, synchronize_session=False)
+    db.query(EvaluationResult).filter(EvaluationResult.attempt_id == attempt.id).delete(synchronize_session=False)
+    db.flush()
+
     started_t = datetime.now(timezone.utc)
+    total_eval_usage = empty_usage()
 
     try:
         for q in questions:
@@ -1440,7 +1505,8 @@ async def execute_attempt_evaluation(
                 )
                 continue
 
-            ev_data = await evaluate_question_answer_with_ai(q, combined_text)
+            ev_data, q_usage = await evaluate_question_answer_with_ai(q, combined_text, return_usage=True)
+            total_eval_usage = merge_usage(total_eval_usage, q_usage)
             ev_row = EvaluationResult(
                 attempt_id=attempt.id,
                 question_id=q.id,
@@ -1474,9 +1540,9 @@ async def execute_attempt_evaluation(
             ledger.id,
             success=True,
             processing_ms=elapsed_ms,
-            input_tokens=ai_service.last_usage.get("input_tokens"),
-            output_tokens=ai_service.last_usage.get("output_tokens"),
-            total_tokens=ai_service.last_usage.get("total_tokens"),
+            input_tokens=total_eval_usage.get("input_tokens"),
+            output_tokens=total_eval_usage.get("output_tokens"),
+            total_tokens=total_eval_usage.get("total_tokens"),
         )
     except Exception as exc:
         elapsed_ms = int((datetime.now(timezone.utc) - started_t).total_seconds() * 1000)
@@ -1678,6 +1744,13 @@ async def enqueue_mock_exam_job(
     auth: StudioAuthContext = Depends(require_studio_auth),
     db: Session = Depends(get_db),
 ):
+    validate_studio_mock_exam_scope(
+        db=db,
+        workspace_id=auth.workspace_id,
+        subject_id=body.subjectId,
+        resource_ids=body.resourceIds,
+        focus_topics=body.focusTopics,
+    )
     job = create_background_job(
         db=db,
         workspace_id=auth.workspace_id,

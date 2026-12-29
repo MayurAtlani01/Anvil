@@ -320,9 +320,18 @@ def refresh_studio_session(
             detail="Refresh token expired.",
         )
 
-    user = db.query(StudioUser).filter(StudioUser.id == record.user_id, StudioUser.is_active.is_(True)).first()
+    user = (
+        db.query(StudioUser)
+        .filter(
+            StudioUser.id == record.user_id,
+            StudioUser.is_active.is_(True),
+            StudioUser.account_status == "active",
+        )
+        .first()
+    )
     if not user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account inactive or missing.")
+        _clear_auth_cookies(response)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account inactive or suspended.")
 
     record.revoked_at = now
     db.flush()
@@ -357,6 +366,12 @@ def get_studio_me(
     db: Session = Depends(get_db),
 ):
     if not auth.user:
+        if settings.is_production or not settings.AUTH_DEV_ALLOW_HEADER_BYPASS:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required for AI Exam Studio.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         return {
             "user": None,
             "workspaceId": auth.workspace_id,

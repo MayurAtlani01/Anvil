@@ -1,6 +1,6 @@
 import secrets
 from typing import List, Union
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,6 +32,7 @@ class Settings(BaseSettings):
 
     # Studio Authentication & Sessions (distinct from extension public routes)
     AUTH_SECRET_KEY: str = ""
+    SECRET_KEY: str = ""
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 14
     AUTH_COOKIE_SECURE: bool = False
@@ -43,6 +44,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = ""
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_BACKEND: str = "memory"  # memory (dev/test only) | redis (required in production)
+    RATE_LIMIT_TRUSTED_PROXIES: Union[str, List[str]] = []
     RATE_LIMIT_READ_PER_MIN: int = 120
     RATE_LIMIT_AI_PER_MIN: int = 15
     RATE_LIMIT_UPLOAD_PER_MIN: int = 20
@@ -52,6 +54,7 @@ class Settings(BaseSettings):
     AI_API_KEY: str = ""
     AI_PROVIDER: str = "gemini"
     AI_MODEL: str = "gemini-3.6-flash"
+    AI_CUSTOM_BASE_URL: str = ""
     AI_TIMEOUT_CONNECT_SEC: float = 10.0
     AI_TIMEOUT_READ_SEC: float = 60.0
     AI_MAX_RETRIES: int = 2
@@ -69,6 +72,11 @@ class Settings(BaseSettings):
     AI_QUOTA_MOCK_EXAM_LIMIT: int = 15
     AI_QUOTA_OCR_LIMIT: int = 40
     AI_QUOTA_EVALUATION_LIMIT: int = 30
+    AI_QUOTA_SUMMARIZE_LIMIT: int = 40
+    AI_QUOTA_EXPLAIN_LIMIT: int = 40
+    AI_QUOTA_TRANSLATE_LIMIT: int = 40
+    AI_QUOTA_FLASHCARDS_LIMIT: int = 40
+    AI_QUOTA_INTERVIEW_EVALUATE_LIMIT: int = 40
 
     # Private File Storage & PDF Limits
     STORAGE_BACKEND: str = "local"
@@ -91,6 +99,23 @@ class Settings(BaseSettings):
         elif isinstance(v, (list, set)):
             return [str(i).strip() for i in v if str(i).strip()]
         return ["http://localhost:5173"]
+
+    @field_validator("RATE_LIMIT_TRUSTED_PROXIES", mode="before")
+    @classmethod
+    def assemble_trusted_proxies(cls, v: Union[str, List[str]]) -> List[str]:
+        if isinstance(v, str):
+            return [i.strip() for i in v.split(",") if i.strip()]
+        elif isinstance(v, (list, set, tuple)):
+            return [str(i).strip() for i in v if str(i).strip()]
+        return []
+
+    @model_validator(mode="after")
+    def resolve_legacy_secret_compat(self) -> "Settings":
+        # Safe compatibility: honor legacy SECRET_KEY only when AUTH_SECRET_KEY is unset and >= 32 chars
+        if not self.AUTH_SECRET_KEY.strip() and self.SECRET_KEY.strip():
+            if len(self.SECRET_KEY.strip()) >= 32:
+                self.AUTH_SECRET_KEY = self.SECRET_KEY.strip()
+        return self
 
     @property
     def is_production(self) -> bool:

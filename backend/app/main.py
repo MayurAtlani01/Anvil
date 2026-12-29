@@ -58,6 +58,7 @@ cors_kwargs = {
     "allow_headers": [
         "Authorization",
         "Content-Type",
+        "X-API-Key",
         "X-Anvil-Workspace-Id",
         "X-CSRF-Token",
         "Idempotency-Key",

@@ -13,6 +13,10 @@ import {
   PyqSimilarityGroup,
   SyllabusSubject,
 } from '@/types';
+import {
+  buildEditPatchWithoutAutoClear,
+  filterReviewQuestions,
+} from '@/utils/pyqReviewQueue';
 
 interface QuestionReviewStageProps {
   questions: PyqExtractedQuestion[];
@@ -56,6 +60,7 @@ export const QuestionReviewStage: React.FC<QuestionReviewStageProps> = ({
 }) => {
   const [filterMode, setFilterMode] = useState<'review' | 'all'>('review');
   const [showOriginalId, setShowOriginalId] = useState<string | null>(null);
+  const [editedInSessionIds, setEditedInSessionIds] = useState<Set<string>>(() => new Set());
 
   const activeQuestions = useMemo(() => questions.filter((q) => !q.removed), [questions]);
   const reviewCount = useMemo(
@@ -73,16 +78,17 @@ export const QuestionReviewStage: React.FC<QuestionReviewStageProps> = ({
 
   const visibleQuestions = useMemo(() => {
     if (filterMode === 'all') return activeQuestions;
+    const baseIds = new Set(
+      filterReviewQuestions(activeQuestions, 'review', editedInSessionIds).map((q) => q.id)
+    );
     const filtered = activeQuestions.filter(
       (q) =>
-        q.needsReview ||
-        q.extractionConfidence === 'low' ||
-        q.topicConfidence === 'low' ||
+        baseIds.has(q.id) ||
         q.topic === 'Unclassified' ||
         q.topic === 'General / Unmapped'
     );
     return filtered.length > 0 ? filtered : activeQuestions;
-  }, [activeQuestions, filterMode]);
+  }, [activeQuestions, filterMode, editedInSessionIds]);
 
   const inputClass = `w-full px-2 py-1 rounded-md text-[11px] border focus:outline-none ${
     isDark
@@ -278,6 +284,27 @@ export const QuestionReviewStage: React.FC<QuestionReviewStageProps> = ({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
+                    onClick={() => {
+                      const nextNeedsReview = !q.needsReview;
+                      if (!nextNeedsReview) {
+                        setEditedInSessionIds((prev) => {
+                          const next = new Set(prev);
+                          next.delete(q.id);
+                          return next;
+                        });
+                      }
+                      onUpdateQuestion(q.id, { needsReview: nextNeedsReview });
+                    }}
+                    className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border cursor-pointer ${
+                      q.needsReview
+                        ? 'border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10'
+                        : 'border-zinc-500/30 text-[#73767C] hover:text-amber-400'
+                    }`}
+                  >
+                    {q.needsReview ? 'Mark Reviewed' : 'Reviewed'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setShowOriginalId(showingOrig ? null : q.id)}
                     className="text-[9px] font-semibold underline text-[#73767C] hover:text-[#F5F5F4] cursor-pointer"
                   >
@@ -311,13 +338,16 @@ export const QuestionReviewStage: React.FC<QuestionReviewStageProps> = ({
                 <textarea
                   rows={2}
                   value={q.normalisedText}
-                  onChange={(e) =>
-                    onUpdateQuestion(q.id, {
-                      normalisedText: e.target.value,
-                      needsReview: false,
-                      extractionConfidence: 'high',
-                    })
-                  }
+                  onChange={(e) => {
+                    setEditedInSessionIds((prev) => new Set(prev).add(q.id));
+                    onUpdateQuestion(
+                      q.id,
+                      buildEditPatchWithoutAutoClear({
+                        normalisedText: e.target.value,
+                        extractionConfidence: 'high' as const,
+                      })
+                    );
+                  }}
                   className={`${inputClass} resize-y`}
                 />
               </div>
@@ -330,13 +360,16 @@ export const QuestionReviewStage: React.FC<QuestionReviewStageProps> = ({
                   <input
                     type="text"
                     value={q.topic}
-                    onChange={(e) =>
-                      onUpdateQuestion(q.id, {
-                        topic: e.target.value,
-                        topicConfidence: 'high',
-                        needsReview: false,
-                      })
-                    }
+                    onChange={(e) => {
+                      setEditedInSessionIds((prev) => new Set(prev).add(q.id));
+                      onUpdateQuestion(
+                        q.id,
+                        buildEditPatchWithoutAutoClear({
+                          topic: e.target.value,
+                          topicConfidence: 'high' as const,
+                        })
+                      );
+                    }}
                     className={inputClass}
                   />
                 </div>
@@ -406,14 +439,17 @@ export const QuestionReviewStage: React.FC<QuestionReviewStageProps> = ({
                     value={q.chapterId || ''}
                     onChange={(e) => {
                       const ch = allChapters.find((c) => c.chapterId === e.target.value);
-                      onUpdateQuestion(q.id, {
-                        subjectId: ch?.subjectId,
-                        subjectName: ch?.subjectName || q.subjectName,
-                        chapterId: ch?.chapterId,
-                        chapterTitle: ch?.chapterTitle,
-                        topicConfidence: ch ? 'high' : q.topicConfidence,
-                        needsReview: false,
-                      });
+                      setEditedInSessionIds((prev) => new Set(prev).add(q.id));
+                      onUpdateQuestion(
+                        q.id,
+                        buildEditPatchWithoutAutoClear({
+                          subjectId: ch?.subjectId,
+                          subjectName: ch?.subjectName || q.subjectName,
+                          chapterId: ch?.chapterId,
+                          chapterTitle: ch?.chapterTitle,
+                          topicConfidence: ch ? 'high' : q.topicConfidence,
+                        })
+                      );
                     }}
                     className={inputClass}
                   >

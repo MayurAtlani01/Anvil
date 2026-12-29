@@ -13,7 +13,6 @@ import { useExamStore } from '@/store/useExamStore';
 import { useThemeStore } from '@/store/useThemeStore';
 import { useBookmarksStore } from '@/store/useBookmarksStore';
 import { ExamSectionId, resolveExamSection } from '@/store/useModeStore';
-import { Search as SearchInput } from '@/components/Search';
 import { SyllabusTracker } from './syllabus/SyllabusTracker';
 import { FormulaSheet } from './formulas/FormulaSheet';
 import { PomodoroTimer } from './timer/PomodoroTimer';
@@ -237,7 +236,15 @@ export const ExamView: React.FC<ExamViewProps> = ({
             </span>
           )}
           <a
-            href={`http://localhost:5173/?section=${
+            href={`${(() => {
+              try {
+                const raw = localStorage.getItem('anvil_web_url');
+                if (raw && /^https?:\/\//i.test(raw.trim())) {
+                  return raw.trim().replace(/\/+$/, '');
+                }
+              } catch {}
+              return (import.meta.env.VITE_ANVIL_WEB_URL as string | undefined) || 'http://localhost:5173';
+            })()}/?section=${
               activeSection === 'patterns' ? 'pyq-explorer' : 'studio'
             }${
               syllabusSubjects[0]?.name
@@ -262,10 +269,16 @@ export const ExamView: React.FC<ExamViewProps> = ({
       {/* Standalone Search Input only when not driven by SidePanelShell */}
       {externalSearchQuery === undefined && activeSection !== 'timer' && (
         <div className="mb-2.5 shrink-0">
-          <SearchInput
+          <input
+            type="text"
             value={searchQuery}
-            onChange={setSearchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={`Search ${meta.title.toLowerCase()}...`}
+            className={`w-full px-3 py-1.5 rounded-lg border text-xs focus:outline-none ${
+              isDark
+                ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'
+                : 'bg-white border-[#E5E7EB] text-[#111827] placeholder:text-[#9CA3AF]'
+            }`}
           />
         </div>
       )}

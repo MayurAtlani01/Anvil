@@ -469,41 +469,44 @@ async def generate_exam_revision_note(
     if idemp.replayed and idemp.response_body is not None:
         return JSONResponse(status_code=idemp.response_status, content=idemp.response_body)
 
-    ledger = reserve_ai_quota(
-        db=db,
-        operation_type="revision_note",
-        provider=ai_service.provider,
-        model=ai_service.model,
-        user_id=user_id,
-        client_ip_hash=client_ip,
-        request_id=request_id_ctx.get("-"),
-    )
+    ledger = None
     started = datetime.now(timezone.utc)
     try:
-        result = await ai_service.generate_exam_revision_note(
+        ledger = reserve_ai_quota(
+            db=db,
+            operation_type="revision_note",
+            provider=ai_service.provider,
+            model=ai_service.model,
+            user_id=user_id,
+            client_ip_hash=client_ip,
+            request_id=request_id_ctx.get("-"),
+        )
+        result, usage = await ai_service.generate_exam_revision_note(
             text=body.text,
             title=body.title,
             subject=body.subject,
             chapter=body.chapter,
+            return_usage=True,
         )
         reconcile_ai_quota(
             db,
             ledger.id,
             success=True,
             processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
-            input_tokens=ai_service.last_usage.get("input_tokens"),
-            output_tokens=ai_service.last_usage.get("output_tokens"),
-            total_tokens=ai_service.last_usage.get("total_tokens"),
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+            total_tokens=usage.get("total_tokens"),
         )
         complete_idempotent_operation(db, idemp.record_id, 200, result.model_dump(mode="json"))
         return result
     except Exception:
-        reconcile_ai_quota(
-            db,
-            ledger.id,
-            success=False,
-            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
-        )
+        if ledger is not None:
+            reconcile_ai_quota(
+                db,
+                ledger.id,
+                success=False,
+                processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+            )
         fail_idempotent_operation(db, idemp.record_id)
         raise
 
@@ -531,43 +534,46 @@ async def generate_exam_quiz(
     if idemp.replayed and idemp.response_body is not None:
         return JSONResponse(status_code=idemp.response_status, content=idemp.response_body)
 
-    ledger = reserve_ai_quota(
-        db=db,
-        operation_type="quiz",
-        provider=ai_service.provider,
-        model=ai_service.model,
-        user_id=user_id,
-        client_ip_hash=client_ip,
-        request_id=request_id_ctx.get("-"),
-    )
+    ledger = None
     started = datetime.now(timezone.utc)
     try:
-        result = await ai_service.generate_exam_quiz(
+        ledger = reserve_ai_quota(
+            db=db,
+            operation_type="quiz",
+            provider=ai_service.provider,
+            model=ai_service.model,
+            user_id=user_id,
+            client_ip_hash=client_ip,
+            request_id=request_id_ctx.get("-"),
+        )
+        result, usage = await ai_service.generate_exam_quiz(
             text=body.text,
             count=body.count,
             difficulty=body.difficulty,
             question_type=body.questionType,
             subject=body.subject,
             chapter=body.chapter,
+            return_usage=True,
         )
         reconcile_ai_quota(
             db,
             ledger.id,
             success=True,
             processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
-            input_tokens=ai_service.last_usage.get("input_tokens"),
-            output_tokens=ai_service.last_usage.get("output_tokens"),
-            total_tokens=ai_service.last_usage.get("total_tokens"),
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+            total_tokens=usage.get("total_tokens"),
         )
         complete_idempotent_operation(db, idemp.record_id, 200, result.model_dump(mode="json"))
         return result
     except Exception:
-        reconcile_ai_quota(
-            db,
-            ledger.id,
-            success=False,
-            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
-        )
+        if ledger is not None:
+            reconcile_ai_quota(
+                db,
+                ledger.id,
+                success=False,
+                processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+            )
         fail_idempotent_operation(db, idemp.record_id)
         raise
 
@@ -660,35 +666,37 @@ async def analyze_pyq_patterns(
     if idemp.replayed and idemp.response_body is not None:
         return JSONResponse(status_code=idemp.response_status, content=idemp.response_body)
 
-    ledger = reserve_ai_quota(
-        db=db,
-        operation_type="pyq_analyze",
-        provider=ai_service.provider,
-        model=ai_service.model,
-        user_id=user_id,
-        client_ip_hash=client_ip,
-        request_id=request_id_ctx.get("-"),
-    )
+    ledger = None
     started = datetime.now(timezone.utc)
     try:
-        result = await ai_service.analyze_pyq_patterns(body)
+        ledger = reserve_ai_quota(
+            db=db,
+            operation_type="pyq_analyze",
+            provider=ai_service.provider,
+            model=ai_service.model,
+            user_id=user_id,
+            client_ip_hash=client_ip,
+            request_id=request_id_ctx.get("-"),
+        )
+        result, usage = await ai_service.analyze_pyq_patterns(body, return_usage=True)
         reconcile_ai_quota(
             db,
             ledger.id,
             success=True,
             processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
-            input_tokens=ai_service.last_usage.get("input_tokens"),
-            output_tokens=ai_service.last_usage.get("output_tokens"),
-            total_tokens=ai_service.last_usage.get("total_tokens"),
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+            total_tokens=usage.get("total_tokens"),
         )
         complete_idempotent_operation(db, idemp.record_id, 200, result.model_dump(mode="json"))
         return result
     except Exception:
-        reconcile_ai_quota(
-            db,
-            ledger.id,
-            success=False,
-            processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
-        )
+        if ledger is not None:
+            reconcile_ai_quota(
+                db,
+                ledger.id,
+                success=False,
+                processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+            )
         fail_idempotent_operation(db, idemp.record_id)
         raise

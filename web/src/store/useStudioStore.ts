@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { getStoredAccessToken, studioApi } from '@/services/studioApi';
+import { clearSubjectFromCachedEntities } from '@/utils/studioReliability';
 import type {
   ExamAttempt,
   GeneratedExam,
@@ -121,9 +122,9 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
       const me = await studioApi.getMe();
       const [subjects, resources, exams, attempts, analytics] = await Promise.all([
         studioApi.listSubjects(),
-        studioApi.listResources(),
-        studioApi.listExams(),
-        studioApi.listAttempts(),
+        studioApi.listAllResources(),
+        studioApi.listAllExams(),
+        studioApi.listAllAttempts(),
         studioApi.getAnalytics(),
       ]);
 
@@ -160,9 +161,9 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     try {
       const [subjects, resources, exams, attempts, analytics] = await Promise.all([
         studioApi.listSubjects(),
-        studioApi.listResources(),
-        studioApi.listExams(),
-        studioApi.listAttempts(),
+        studioApi.listAllResources(),
+        studioApi.listAllExams(),
+        studioApi.listAllAttempts(),
         studioApi.getAnalytics(),
       ]);
       set({ subjects, resources, exams, attempts, analytics });
@@ -238,7 +239,16 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     })),
 
   removeSubject: (subjectId) =>
-    set((state) => ({
-      subjects: state.subjects.filter((s) => s.id !== subjectId),
-    })),
+    set((state) => {
+      const cleaned = clearSubjectFromCachedEntities(
+        state.resources,
+        state.exams,
+        subjectId
+      );
+      return {
+        subjects: state.subjects.filter((s) => s.id !== subjectId),
+        resources: cleaned.resources,
+        exams: cleaned.exams,
+      };
+    }),
 }));

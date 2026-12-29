@@ -1,10 +1,32 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
 from typing import Optional
 from fastapi import HTTPException, status
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.models import AIUsageLedger
+
+
+def _quota_scope_advisory_key(
+    operation_type: str,
+    user_id: Optional[str],
+    workspace_id: Optional[str],
+    client_ip_hash: Optional[str],
+) -> int:
+    """Compute a deterministic signed 64-bit PostgreSQL advisory lock key per quota scope."""
+    if user_id:
+        scope_part = f"user:{user_id}"
+    elif workspace_id:
+        scope_part = f"ws:{workspace_id}"
+    elif client_ip_hash:
+        scope_part = f"ip:{client_ip_hash}"
+    else:
+        scope_part = "global"
+
+    digest = hashlib.sha256(f"anvil_quota:{operation_type}:{scope_part}".encode("utf-8")).digest()[:8]
+    return int.from_bytes(digest, byteorder="big", signed=True)
 
 
 def get_operation_quota_limit(operation_type: str) -> int:
@@ -15,6 +37,11 @@ def get_operation_quota_limit(operation_type: str) -> int:
         "mock_exam": settings.AI_QUOTA_MOCK_EXAM_LIMIT,
         "ocr": settings.AI_QUOTA_OCR_LIMIT,
         "evaluation": settings.AI_QUOTA_EVALUATION_LIMIT,
+        "summarize": settings.AI_QUOTA_SUMMARIZE_LIMIT,
+        "explain": settings.AI_QUOTA_EXPLAIN_LIMIT,
+        "translate": settings.AI_QUOTA_TRANSLATE_LIMIT,
+        "flashcards": settings.AI_QUOTA_FLASHCARDS_LIMIT,
+        "interview_evaluate": settings.AI_QUOTA_INTERVIEW_EVALUATE_LIMIT,
     }
     return max(1, int(mapping.get(operation_type, 20)))
 
@@ -33,6 +60,14 @@ def reserve_ai_quota(
     limit = get_operation_quota_limit(operation_type)
     cutoff = datetime.now(timezone.utc) - timedelta(hours=max(1, settings.AI_QUOTA_WINDOW_HOURS))
 
+    dialect_name = db.bind.dialect.name if db.bind and db.bind.dialect else ""
+    if dialect_name == "postgresql":
+        # Transaction-scoped advisory lock serializes same-scope checks without illegal FOR UPDATE on COUNT(*)
+        lock_key = _quota_scope_advisory_key(operation_type, user_id, workspace_id, client_ip_hash)
+        db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_key})
+    elif dialect_name != "sqlite":
+        raise RuntimeError(f"Unsupported database dialect '{dialect_name}' for transactional AI quota locking.")
+
     query = db.query(AIUsageLedger).filter(
         AIUsageLedger.operation_type == operation_type,
         AIUsageLedger.status.in_(["reserved", "completed"]),
@@ -45,12 +80,9 @@ def reserve_ai_quota(
     elif client_ip_hash:
         query = query.filter(AIUsageLedger.client_ip_hash == client_ip_hash)
 
-    # Row lock on PostgreSQL prevents concurrent race over quota boundary; SQLite serializes writes
-    if db.bind and db.bind.dialect.name != "sqlite":
-        query = query.with_for_update()
-
     used_count = query.count()
     if settings.AI_QUOTA_ENABLED and used_count >= limit:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=(

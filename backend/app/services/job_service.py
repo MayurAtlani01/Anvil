@@ -12,6 +12,7 @@ from app.services.exam_studio_service import (
     AI_EVAL_DISCLAIMER,
     evaluate_question_answer_with_ai,
     generate_mock_exam_with_ai,
+    validate_studio_mock_exam_scope,
 )
 
 
@@ -123,19 +124,12 @@ async def _run_mock_generate_job(db: Session, job: BackgroundJob, request_id: Op
     if existing_exam_id:
         return {"examId": existing_exam_id}
 
-    subject = (
-        db.query(StudioSubject)
-        .filter(StudioSubject.id == req.subjectId, StudioSubject.workspace_id == job.workspace_id)
-        .first()
-        if req.subjectId
-        else None
-    )
-    resources = (
-        db.query(StudioResource)
-        .filter(StudioResource.workspace_id == job.workspace_id, StudioResource.id.in_(req.resourceIds))
-        .all()
-        if req.resourceIds
-        else []
+    subject, resources = validate_studio_mock_exam_scope(
+        db=db,
+        workspace_id=job.workspace_id,
+        subject_id=req.subjectId,
+        resource_ids=req.resourceIds,
+        focus_topics=req.focusTopics,
     )
 
     job.progress_pct = 40
@@ -182,6 +176,7 @@ async def _run_mock_generate_job(db: Session, job: BackgroundJob, request_id: Op
     exam = GeneratedExam(
         workspace_id=job.workspace_id,
         subject_id=subject.id if subject else None,
+        created_by_user_id=job.user_id,
         subject_name=subject.name if subject else req.subjectName,
         title=generated["title"],
         mode=req.mode,

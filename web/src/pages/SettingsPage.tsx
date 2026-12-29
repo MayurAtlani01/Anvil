@@ -7,6 +7,7 @@ import {
   setWorkspaceId,
 } from '@/services/studioApi';
 import { useStudioStore } from '@/store/useStudioStore';
+import { SETTINGS_AUTH_GUIDANCE } from '@/utils/studioReliability';
 
 export const SettingsPage: React.FC = () => {
   const { capabilities, bootstrap } = useStudioStore();
@@ -94,7 +95,7 @@ export const SettingsPage: React.FC = () => {
         </div>
 
         <p className="text-xs text-[#9CA3AF] leading-relaxed">
-          All Exam Studio subjects, uploaded PDFs, mock exams, attempts, and evaluations are scoped strictly to your Workspace Key. Keep the same Workspace Key to access your data across sessions against Neon PostgreSQL.
+          {SETTINGS_AUTH_GUIDANCE}
         </p>
 
         {errorMsg && (

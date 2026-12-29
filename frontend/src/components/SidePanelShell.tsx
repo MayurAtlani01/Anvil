@@ -59,11 +59,26 @@ import { useThemeStore, PRESET_ACCENT_COLORS, ThemeMode } from '@/store/useTheme
 import { SideSectionNav, SideSectionNavItem } from './SideSectionNav';
 import { Modal } from './Modal';
 import { Progress } from './Progress';
+import { Notes } from './Notes';
+import { FlashcardReview } from './FlashcardReview';
+import { ReadingView } from '@/modes/reading/ReadingView';
+import { useReadingStore } from '@/store/useReadingStore';
+import { useNotesStore } from '@/store/useNotesStore';
+import { useBookmarksStore } from '@/store/useBookmarksStore';
+import { useFlashcardsStore } from '@/store/useFlashcardsStore';
 import { storage } from '@/services/storage/storage';
 import { APIConfig } from '@/services/api/aiService';
 import { notesService, interviewService, bookmarksService, flashcardsService } from '@/services';
 import { Note, Question, Bookmark, Flashcard, InterviewSession, ResumeAnalysis, Mode, DifficultyLevel } from '@/types';
 import { ExamView } from '@/modes/exam/ExamView';
+import { canonicalizeRoundId, formatScoreLabel } from '@/utils/interviewHelpers';
+import { computeReconnectDelayMs } from '@/utils/mv3Lifecycle';
+import { normalizeHttpUrl } from '@/utils/urlSafety';
+import {
+  ReadingSectionId,
+  resolveReadingSection,
+  resolveReadingToolbarActionTarget,
+} from '@/utils/readingNav';
 
 function getContrastTextColor(hex: string): string {
   try {
@@ -187,14 +202,17 @@ export const SidePanelShell: React.FC = () => {
   // Mode-Specific Data Loader
   const loadModeData = async (targetMode: Mode = mode) => {
     try {
-      if (targetMode === 'reading') {
-        const [notes, bookmarks, flashcards] = await Promise.all([
-          notesService.list(),
-          bookmarksService.list(),
-          flashcardsService.list({ sourceMode: 'reading' }),
-        ]);
-        setReadingData({ notes, bookmarks, flashcards });
-      } else if (targetMode === 'interview') {
+    if (targetMode === 'reading') {
+      const [notes, bookmarks, flashcards] = await Promise.all([
+        notesService.list(),
+        bookmarksService.list(),
+        flashcardsService.list({ sourceMode: 'reading' }),
+      ]);
+      setReadingData({ notes, bookmarks, flashcards });
+      useNotesStore.getState().loadNotes().catch(() => {});
+      useBookmarksStore.getState().loadBookmarks().catch(() => {});
+      useFlashcardsStore.getState().loadFlashcards().catch(() => {});
+    } else if (targetMode === 'interview') {
         const [sessions, questions, resume] = await Promise.all([
           interviewService.getSessionHistory(),
           interviewService.getQuestionsForRound(),
@@ -211,24 +229,102 @@ export const SidePanelShell: React.FC = () => {
   useEffect(() => {
     hydrateTheme();
 
-    // Establish liveness port connection to background
+    // Establish durable liveness port connection to background with bounded reconnect backoff
     let port: chrome.runtime.Port | null = null;
-    if (typeof chrome !== 'undefined' && chrome.runtime?.connect) {
+    let reconnectTimer: number | null = null;
+    let reconnectAttempt = 0;
+    let isDisposed = false;
+
+    const setOpenStorageFlags = (open: boolean) => {
+      if (typeof chrome !== 'undefined' && chrome.storage?.session?.set) {
+        chrome.storage.session.set({ anvil_sidepanel_open: open }).catch(() => {});
+      }
+      if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+        chrome.storage.local.set({ anvil_sidepanel_open: open }).catch(() => {});
+      }
+    };
+
+    const connectSidePanelPort = () => {
+      if (isDisposed || typeof chrome === 'undefined' || !chrome.runtime?.connect) {
+        return;
+      }
       try {
         port = chrome.runtime.connect({ name: 'anvil_sidepanel_port' });
+        reconnectAttempt = 0;
+        setOpenStorageFlags(true);
+        port.onDisconnect.addListener(() => {
+          port = null;
+          if (isDisposed) return;
+          const delay = computeReconnectDelayMs(reconnectAttempt++);
+          reconnectTimer = window.setTimeout(connectSidePanelPort, delay);
+        });
       } catch (err) {
         console.debug('[SidePanelShell] port connect error:', err);
       }
+    };
+
+    connectSidePanelPort();
+    setOpenStorageFlags(true);
+
+    const applyReadingToolbarAction = (message: any) => {
+      const targetSec = resolveReadingToolbarActionTarget(message?.action || '');
+      setMode('reading', targetSec);
+      const readingStore = useReadingStore.getState();
+      if (message?.selection?.text) {
+        readingStore.setPageContext(
+          message.selection.title || '',
+          message.selection.url || '',
+          message.selection.text
+        );
+      }
+      if (message?.action === 'explain' && message?.selection?.text) {
+        readingStore.explainSelection(message.selection.text).catch(() => {});
+      } else if (message?.action === 'summarize') {
+        if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
+          chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            const tabId = tabs[0]?.id;
+            if (!tabId) return;
+            chrome.tabs.sendMessage(tabId, { type: 'EXTRACT_PAGE_CONTENT' }, (resp) => {
+              if (resp?.text) {
+                useReadingStore.getState().setPageContext(resp.title || '', resp.url || '', resp.text);
+                useReadingStore.getState().generateSummary().catch(() => {});
+              }
+            });
+          });
+        }
+      } else if (targetSec === 'review') {
+        useFlashcardsStore.getState().startReview().catch(() => {});
+      }
+      loadModeData('reading');
+    };
+
+    // Consume pending Reading toolbar handoff or popup Settings handoff if opened while closed
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.get) {
+      chrome.storage.session.get(['anvil_pending_reading_toolbar', 'anvil_open_settings']).then((res) => {
+        if (res?.anvil_pending_reading_toolbar) {
+          applyReadingToolbarAction(res.anvil_pending_reading_toolbar);
+          chrome.storage.session.remove(['anvil_pending_reading_toolbar']).catch(() => {});
+        }
+        if (res?.anvil_open_settings) {
+          setShowSettingsModal(true);
+          chrome.storage.session.remove(['anvil_open_settings']).catch(() => {});
+        }
+      }).catch(() => {});
     }
 
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      chrome.storage.local.set({ anvil_sidepanel_open: true });
-    }
-
-    // Listen for CLOSE_SIDE_PANEL and data refresh messages
+    // Listen for CLOSE_SIDE_PANEL, OPEN_SETTINGS, navigation, and Reading toolbar/flashcard events
     const handleRuntimeMessage = (message: any) => {
       if (message?.type === 'CLOSE_SIDE_PANEL') {
         window.close();
+      } else if (message?.type === 'OPEN_SETTINGS') {
+        setShowSettingsModal(true);
+      } else if (message?.type === 'NAVIGATE_MODE' && message.mode) {
+        setMode(message.mode, message.subView);
+      } else if (
+        message?.type === 'TOOLBAR_ACTION' &&
+        !String(message?.action || '').startsWith('exam_')
+      ) {
+        applyReadingToolbarAction(message);
       } else if (message?.type === 'FLASHCARD_SAVED' || message?.type === 'FLASHCARD_DELETED') {
         loadModeData('reading');
       }
@@ -238,9 +334,7 @@ export const SidePanelShell: React.FC = () => {
     }
 
     const handleUnload = () => {
-      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-        chrome.storage.local.set({ anvil_sidepanel_open: false });
-      }
+      setOpenStorageFlags(false);
     };
     window.addEventListener('beforeunload', handleUnload);
 
@@ -256,9 +350,17 @@ export const SidePanelShell: React.FC = () => {
       if (focus !== undefined) setReadingFocus(focus);
     });
 
+    storage.get<boolean>('anvil_sidepanel_pinned', false).then((pinned) => {
+      if (typeof pinned === 'boolean') setIsPinned(pinned);
+    });
+
     loadModeData(mode);
 
     return () => {
+      isDisposed = true;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+      }
       if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
         chrome.runtime.onMessage.removeListener(handleRuntimeMessage);
       }
@@ -419,9 +521,13 @@ export const SidePanelShell: React.FC = () => {
       setActiveMockSession(null);
       setInterviewSubTab('history');
       loadModeData('interview');
+      const scoreLabel = formatScoreLabel(completed.overallFeedback?.totalScore);
       addToast({
         type: 'success',
-        message: `Round Completed! Readiness Score: ${completed.overallFeedback?.totalScore}%`,
+        message:
+          scoreLabel === 'Unavailable'
+            ? 'Round Completed and saved locally.'
+            : `Round Completed! Readiness Score: ${scoreLabel}`,
       });
     } catch {
       addToast({
@@ -527,14 +633,42 @@ export const SidePanelShell: React.FC = () => {
     }
   };
 
-  const handleSaveFeed = () => {
+  const handleSaveFeed = async () => {
     if (!remoteFeedUrl.trim()) return;
-    setShowAddNotesModal(false);
-    setRemoteFeedUrl('');
-    addToast({
-      type: 'success',
-      message: 'Feed connected.',
-    });
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = normalizeHttpUrl(remoteFeedUrl);
+    } catch (err) {
+      addToast({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Enter a valid http:// or https:// URL.',
+      });
+      return;
+    }
+
+    setIsSavingNote(true);
+    try {
+      await notesService.create({
+        url: normalizedUrl,
+        pageTitle: `Feed: ${new URL(normalizedUrl).hostname}`,
+        content: `Connected feed URL: ${normalizedUrl}`,
+        tags: ['feed'],
+      });
+      setShowAddNotesModal(false);
+      setRemoteFeedUrl('');
+      await loadModeData(mode);
+      addToast({
+        type: 'success',
+        message: 'Feed link saved to Notes.',
+      });
+    } catch {
+      addToast({
+        type: 'error',
+        message: 'Failed to save feed link.',
+      });
+    } finally {
+      setIsSavingNote(false);
+    }
   };
 
   const examNavItems: SideSectionNavItem<ExamSectionId>[] = [
@@ -557,6 +691,35 @@ export const SidePanelShell: React.FC = () => {
     { id: 'patterns', label: 'PYQ Pattern Explorer', shortLabel: 'Patterns', icon: Layers },
     { id: 'revision', label: 'Revision Notes', shortLabel: 'Notes', icon: ScrollText, badge: allRevisionNotes.length },
     { id: 'quizzes', label: 'Practice Quizzes', shortLabel: 'Quizzes', icon: Sparkles, badge: quizzes.length },
+  ];
+
+  const activeReadingSection: ReadingSectionId =
+    mode === 'reading' ? resolveReadingSection(subView) : 'summary';
+
+  const readingNavItems: SideSectionNavItem<ReadingSectionId>[] = [
+    { id: 'summary', label: 'Page Summary & Explain', shortLabel: 'Summary', icon: BookOpen },
+    {
+      id: 'notes',
+      label: 'Reading Notes',
+      shortLabel: 'Notes',
+      icon: ScrollText,
+      badge: readingData.notes.length,
+    },
+    {
+      id: 'bookmarks',
+      label: 'Bookmarks',
+      shortLabel: 'Saved',
+      icon: BookmarkIcon,
+      badge: readingData.bookmarks.length,
+    },
+    {
+      id: 'flashcards',
+      label: 'Flashcards',
+      shortLabel: 'Cards',
+      icon: Sparkles,
+      badge: readingData.flashcards.length,
+    },
+    { id: 'review', label: 'Spaced Review', shortLabel: 'Review', icon: RotateCcw },
   ];
 
   const interviewNavItems: SideSectionNavItem<InterviewSectionId>[] = [
@@ -716,14 +879,17 @@ export const SidePanelShell: React.FC = () => {
             <div className="flex items-center gap-1.5 z-30">
               <button
                 type="button"
+                aria-pressed={isPinned}
                 onClick={() => {
-                  setIsPinned(!isPinned);
+                  const nextPinned = !isPinned;
+                  setIsPinned(nextPinned);
+                  storage.set('anvil_sidepanel_pinned', nextPinned).catch(() => {});
                   addToast({
                     type: 'info',
-                    message: !isPinned ? 'Side panel pinned.' : 'Side panel unpinned.',
+                    message: nextPinned ? 'Panel preference pinned.' : 'Panel preference unpinned.',
                   });
                 }}
-                title={isPinned ? 'Unpin' : 'Pin side panel'}
+                title={isPinned ? 'Unpin preference' : 'Remember pinned preference'}
                 style={isPinned ? { color: accentColor, backgroundColor: `${accentColor}18` } : undefined}
                 className={`p-1.5 rounded-md transition-colors ${
                   isPinned
@@ -738,10 +904,13 @@ export const SidePanelShell: React.FC = () => {
 
               <button
                 type="button"
+                aria-expanded={!isMinimized}
                 onClick={() => setIsMinimized(!isMinimized)}
-                title="Minimize"
+                title={isMinimized ? 'Restore workspace' : 'Minimize workspace'}
                 className={`p-1.5 rounded-md transition-colors ${
-                  isDark
+                  isMinimized
+                    ? 'text-amber-400 bg-amber-500/10'
+                    : isDark
                     ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
                     : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
                 }`}
@@ -986,6 +1155,25 @@ export const SidePanelShell: React.FC = () => {
       {/* 5. INTERACTIVE WORKSPACE & REPOSITORY (BY MODE)              */}
       {/* ============================================================ */}
       <main className={`${mode === 'reading' ? 'px-4 mt-3 pb-3' : 'px-3 mt-2 pb-2.5'} flex-1 flex flex-col z-10 min-h-0 overflow-hidden`}>
+        {mode === 'reading' && isMinimized && (
+          <div
+            className={`mb-2 px-3 py-2 rounded-xl border flex items-center justify-between text-xs ${
+              isDark ? 'bg-[#17191C] border-[#292C30] text-[#D4D4D8]' : 'bg-white border-[#E5E7EB] text-[#374151]'
+            }`}
+          >
+            <span>Reading workspace minimized.</span>
+            <button
+              type="button"
+              onClick={() => setIsMinimized(false)}
+              className="px-2 py-1 rounded-md font-semibold cursor-pointer"
+              style={{ color: accentColor, backgroundColor: `${accentColor}18` }}
+            >
+              Restore
+            </button>
+          </div>
+        )}
+        {mode === 'reading' && isMinimized ? null : (
+        <>
         {/* ========================================================== */}
         {/* INTERVIEW MODE WORKSPACE (PRIMARY SIDE NAV + DIRECT SECTION)*/}
         {/* ========================================================== */}
@@ -1455,9 +1643,9 @@ export const SidePanelShell: React.FC = () => {
                       <div className="grid grid-cols-2 gap-2">
                         {[
                           { id: 'round-dsa', title: 'DSA & Algorithms', duration: '35m', count: 5 },
-                          { id: 'round-system-design', title: 'System Design', duration: '45m', count: 4 },
-                          { id: 'round-tech-depth', title: 'Core Concurrency', duration: '30m', count: 4 },
-                          { id: 'round-behavioral', title: 'Behavioral (STAR)', duration: '25m', count: 3 },
+                          { id: 'round-system_design', title: 'System Design', duration: '45m', count: 4 },
+                          { id: 'round-technical', title: 'Core Concurrency', duration: '30m', count: 4 },
+                          { id: 'round-hr', title: 'Behavioral (STAR)', duration: '25m', count: 3 },
                         ].map((track) => {
                           const isSelected = selectedMockTrackId === track.id;
                           return (
@@ -1583,7 +1771,7 @@ export const SidePanelShell: React.FC = () => {
                             <span className={`text-[10px] font-semibold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>{r}</span>
                             <button
                               type="button"
-                              onClick={() => handleStartMockRound('round-dsa')}
+                              onClick={() => handleStartMockRound(canonicalizeRoundId(r))}
                               style={{ color: accentColor }}
                               className="text-[9px] font-bold hover:underline cursor-pointer"
                             >
@@ -1619,15 +1807,23 @@ export const SidePanelShell: React.FC = () => {
                     <span>Select File</span>
                     <input
                       type="file"
-                      accept=".pdf,.docx,.txt"
+                      accept=".pdf,.docx,.txt,.md"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
                         if (f) {
-                          interviewService.analyzeResume(f.name, '').then(() => {
-                            loadModeData('interview');
-                            addToast({ type: 'success', message: `Analyzed ${f.name}` });
-                          });
+                          interviewService
+                            .uploadResumeFile(f)
+                            .then(() => {
+                              loadModeData('interview');
+                              addToast({ type: 'success', message: `Analyzed ${f.name}` });
+                            })
+                            .catch((err: any) => {
+                              addToast({
+                                type: 'error',
+                                message: err?.message || 'Unable to analyze resume.',
+                              });
+                            });
                         }
                       }}
                     />
@@ -1690,7 +1886,7 @@ export const SidePanelShell: React.FC = () => {
                             color: accentColor,
                           }}
                         >
-                          {s.status === 'completed' ? `Score: ${s.overallFeedback?.totalScore || 85}%` : s.status}
+                          {s.status === 'completed' ? `Score: ${formatScoreLabel(s.overallFeedback?.totalScore)}` : s.status}
                         </span>
                       </div>
 
@@ -1737,99 +1933,195 @@ export const SidePanelShell: React.FC = () => {
         )}
 
         {/* ========================================================== */}
-        {/* READING MODE WORKSPACE                                     */}
+        {/* READING MODE WORKSPACE (PRIMARY SIDE NAV + DIRECT SECTION) */}
         {/* ========================================================== */}
         {mode === 'reading' && (
-          <div
-            className={`rounded-2xl border p-3.5 flex flex-col flex-1 overflow-y-auto ${
-              isDark ? 'bg-[#17191C] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
-            }`}
-          >
-            {/* Header */}
-            <div className={`flex items-center justify-between pb-2 mb-3 border-b ${isDark ? 'border-[#292C30]' : 'border-[#E5E7EB]'}`}>
-              <div className="flex items-center gap-2">
-                <span className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-                  Flashcards
-                </span>
-                <span
-                  className="text-[10px] px-2 py-0.5 rounded-full font-semibold border"
-                  style={{
-                    backgroundColor: `${accentColor}18`,
-                    borderColor: `${accentColor}35`,
-                    color: accentColor,
-                  }}
-                >
-                  {readingData.flashcards.length}
-                </span>
-              </div>
-            </div>
+          <div className="flex gap-2 flex-1 min-h-0">
+            <SideSectionNav
+              items={readingNavItems}
+              activeId={activeReadingSection}
+              onSelect={(sec) => {
+                setSubView(sec);
+                if (sec === 'review') {
+                  useFlashcardsStore.getState().startReview().catch(() => {});
+                }
+              }}
+              isDark={isDark}
+              accentColor={accentColor}
+              ariaLabel="Reading Mode Sections"
+            />
 
-            <div className="space-y-2.5 overflow-y-auto flex-1">
-              {/* FLASHCARDS EMPTY STATE */}
-              {readingData.flashcards.length === 0 && (
-                <div className={`py-12 px-4 rounded-xl border border-dashed text-center flex flex-col items-center justify-center ${
-                  isDark ? 'border-[#292C30] bg-[#111315]/40 text-[#73767C]' : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#6B7280]'
-                }`}>
-                  <Sparkles className="w-8 h-8 mb-2 opacity-40" />
-                  <p className="text-xs font-medium">No flashcards created yet</p>
-                  <p className="text-[10px] mt-0.5 opacity-70">Select text and click Flashcard in Reading Mode to save flashcards here.</p>
+            <div
+              className={`rounded-xl border p-3 flex flex-col flex-1 min-w-0 overflow-hidden ${
+                isDark ? 'bg-[#141619] border-[#24272C]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
+              }`}
+            >
+              <div className={`flex items-center justify-between gap-2 pb-2 mb-2 border-b shrink-0 ${isDark ? 'border-[#24272C]' : 'border-[#E5E7EB]'}`}>
+                <div className="min-w-0">
+                  <h2 className={`text-xs font-bold truncate ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+                    {activeReadingSection === 'summary' && 'Summary & AI Explain'}
+                    {activeReadingSection === 'notes' && 'Reading Notes'}
+                    {activeReadingSection === 'bookmarks' && 'Bookmarks'}
+                    {activeReadingSection === 'flashcards' && 'Flashcards'}
+                    {activeReadingSection === 'review' && 'Spaced Review'}
+                  </h2>
                 </div>
-              )}
+                {activeReadingSection === 'flashcards' && readingData.flashcards.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubView('review');
+                      useFlashcardsStore.getState().startReview().catch(() => {});
+                    }}
+                    style={{
+                      backgroundColor: `${accentColor}16`,
+                      borderColor: `${accentColor}35`,
+                      color: accentColor,
+                    }}
+                    className="px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer"
+                  >
+                    Start Review
+                  </button>
+                )}
+              </div>
 
-              {/* FLASHCARDS */}
-              {readingData.flashcards.length > 0 && (
-                <div className="space-y-2">
-                  {readingData.flashcards
-                    .filter(
-                      (fc) =>
-                        !searchQuery ||
-                        fc.front.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                        fc.back.toLowerCase().includes(searchQuery.toLowerCase())
-                    )
-                    .map((fc) => {
-                      const isFlipped = flippedCardId === fc.id;
-                      return (
-                        <div
-                          key={fc.id}
-                          onClick={() => setFlippedCardId(isFlipped ? null : fc.id)}
-                          style={isFlipped ? { borderColor: `${accentColor}60` } : undefined}
-                          className={`p-3.5 rounded-xl border transition-all space-y-2 cursor-pointer group ${
-                            isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] font-bold uppercase tracking-wider flex items-center gap-1" style={{ color: accentColor }}>
-                              <Sparkles className="w-3 h-3" />
-                              <span>{isFlipped ? 'Answer' : 'Question Prompt'}</span>
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className={`text-[9px] px-1.5 py-0.5 rounded border ${
-                                  isDark ? 'bg-[#17191C] text-[#73767C] border-[#292C30]' : 'bg-[#F3F4F6] text-[#6B7280] border-[#E5E7EB]'
+              <div className="space-y-2.5 overflow-y-auto flex-1 pr-0.5">
+                {activeReadingSection === 'summary' && <ReadingView />}
+
+                {activeReadingSection === 'notes' && (
+                  <Notes currentUrl={useReadingStore.getState().pageUrl || undefined} />
+                )}
+
+                {activeReadingSection === 'bookmarks' && (
+                  <div className="space-y-2">
+                    {readingData.bookmarks.length === 0 ? (
+                      <div className={`py-10 px-4 rounded-xl border border-dashed text-center flex flex-col items-center justify-center ${
+                        isDark ? 'border-[#292C30] bg-[#111315]/40 text-[#73767C]' : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#6B7280]'
+                      }`}>
+                        <BookmarkIcon className="w-7 h-7 mb-2 opacity-40" />
+                        <p className="text-xs font-medium">No saved bookmarks yet</p>
+                        <p className="text-[10px] mt-0.5 opacity-70">Bookmark any page from Summary or Reading Toolbar.</p>
+                      </div>
+                    ) : (
+                      readingData.bookmarks
+                        .filter(
+                          (b) =>
+                            !searchQuery ||
+                            b.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                            (b.snippet || '').toLowerCase().includes(searchQuery.toLowerCase())
+                        )
+                        .map((bm) => (
+                          <div
+                            key={bm.id}
+                            className={`p-3 rounded-xl border space-y-1.5 ${
+                              isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <a
+                                href={bm.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={`text-xs font-semibold hover:underline line-clamp-2 ${
+                                  isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'
                                 }`}
                               >
-                                Click to Flip
-                              </span>
+                                {bm.title}
+                              </a>
                               <button
                                 type="button"
-                                onClick={(e) => handleDeleteFlashcard(fc.id, e)}
-                                className="p-1 rounded text-[#73767C] hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                                title="Delete flashcard"
+                                onClick={async () => {
+                                  await bookmarksService.remove(bm.id);
+                                  loadModeData('reading');
+                                  addToast({ type: 'info', message: 'Bookmark removed' });
+                                }}
+                                className="p-1 rounded text-[#73767C] hover:text-rose-500 cursor-pointer shrink-0"
+                                title="Delete bookmark"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
+                            {bm.snippet && (
+                              <p className={`text-[11px] line-clamp-2 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
+                                {bm.snippet}
+                              </p>
+                            )}
                           </div>
-                          <div className={`text-xs font-semibold leading-relaxed ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-                            {isFlipped ? fc.back : fc.front}
-                          </div>
-                        </div>
-                      );
-                    })}
-                </div>
-              )}
+                        ))
+                    )}
+                  </div>
+                )}
+
+                {activeReadingSection === 'flashcards' && (
+                  <>
+                    {readingData.flashcards.length === 0 ? (
+                      <div className={`py-12 px-4 rounded-xl border border-dashed text-center flex flex-col items-center justify-center ${
+                        isDark ? 'border-[#292C30] bg-[#111315]/40 text-[#73767C]' : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#6B7280]'
+                      }`}>
+                        <Sparkles className="w-8 h-8 mb-2 opacity-40" />
+                        <p className="text-xs font-medium">No flashcards created yet</p>
+                        <p className="text-[10px] mt-0.5 opacity-70">Select text and click Flashcard in Reading Mode to save flashcards here.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {readingData.flashcards
+                          .filter(
+                            (fc) =>
+                              !searchQuery ||
+                              fc.front.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                              fc.back.toLowerCase().includes(searchQuery.toLowerCase())
+                          )
+                          .map((fc) => {
+                            const isFlipped = flippedCardId === fc.id;
+                            return (
+                              <div
+                                key={fc.id}
+                                onClick={() => setFlippedCardId(isFlipped ? null : fc.id)}
+                                style={isFlipped ? { borderColor: `${accentColor}60` } : undefined}
+                                className={`p-3.5 rounded-xl border transition-all space-y-2 cursor-pointer group ${
+                                  isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold uppercase tracking-wider flex items-center gap-1" style={{ color: accentColor }}>
+                                    <Sparkles className="w-3 h-3" />
+                                    <span>{isFlipped ? 'Answer' : 'Question Prompt'}</span>
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`text-[9px] px-1.5 py-0.5 rounded border ${
+                                        isDark ? 'bg-[#17191C] text-[#73767C] border-[#292C30]' : 'bg-[#F3F4F6] text-[#6B7280] border-[#E5E7EB]'
+                                      }`}
+                                    >
+                                      Click to Flip
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => handleDeleteFlashcard(fc.id, e)}
+                                      className="p-1 rounded text-[#73767C] hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                                      title="Delete flashcard"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className={`text-xs font-semibold leading-relaxed ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+                                  {isFlipped ? fc.back : fc.front}
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {activeReadingSection === 'review' && <FlashcardReview />}
+              </div>
             </div>
           </div>
+        )}
+        </>
         )}
       </main>
 

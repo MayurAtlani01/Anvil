@@ -284,18 +284,23 @@ export interface PyqExtractedCandidate {
   sourceDocId: string;
   sourceFilename: string;
   pageNumber: number;
+  questionNumber?: string | null;
   questionLabel?: string | null;
   originalText: string;
-  marks?: number | null;
+  normalisedText?: string;
   examYear?: number | null;
+  marks?: number | null;
+  questionType?: string | null;
   commandWord?: string | null;
-  extractionConfidence: 'high' | 'medium' | 'low';
-  needsReview: boolean;
+  hasSubQuestions?: boolean;
+  extractionConfidence?: 'high' | 'medium' | 'low';
+  topicConfidence?: 'high' | 'medium' | 'low';
+  needsReview?: boolean;
 }
 
 export interface PyqPaperExtractResponse {
   filename: string;
-  status: 'extracted' | 'scanned' | 'failed';
+  status: 'extracted' | 'scanned' | 'encrypted' | 'error' | 'failed';
   error?: string | null;
   pageCount: number;
   pages: PyqExtractedPage[];
@@ -307,10 +312,37 @@ export interface PyqPaperExtractResponse {
   questions: PyqExtractedCandidate[];
 }
 
+export interface PyqPatternQuestionInput {
+  id: string;
+  text: string;
+  examYear?: number;
+  marks?: number;
+}
+
+export interface PyqPatternSyllabusChapterInput {
+  id: string;
+  title: string;
+  topics: string[];
+}
+
+export interface PyqPatternSyllabusSubjectInput {
+  id: string;
+  name: string;
+  chapters: PyqPatternSyllabusChapterInput[];
+}
+
+export interface PyqPatternAnalyzeRequest {
+  questions: PyqPatternQuestionInput[];
+  subjectHint?: string;
+  syllabusSubjects: PyqPatternSyllabusSubjectInput[];
+}
+
 export interface PyqAiEnrichment {
   questionId: string;
   normalisedText?: string | null;
   topic: string;
+  suggestedChapterId?: string | null;
+  suggestedChapterTitle?: string | null;
   questionType: string;
   commandWord?: string | null;
   conceptTag?: string | null;

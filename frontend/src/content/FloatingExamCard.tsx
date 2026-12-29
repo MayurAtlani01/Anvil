@@ -28,7 +28,7 @@ import {
   ExamQuiz,
 } from '@/types';
 import { calculateOverallSyllabusProgress } from '@/modes/exam/syllabus/progressUtils';
-import { getPomodoroState } from '@/modes/exam/timer/pomodoroEngine';
+import { reconcilePomodoroState } from '@/modes/exam/timer/pomodoroEngine';
 
 interface FloatingExamCardProps {
   feature: ExamFeatureId;
@@ -55,29 +55,38 @@ export const FloatingExamCard: React.FC<FloatingExamCardProps> = ({
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyLevel | 'all'>('all');
 
   useEffect(() => {
-    examService.getPYQs().then((q) => setPyqs(q)).catch(() => {});
-    examService.getFormulas().then((f) => setFormulas(f)).catch(() => {});
-    examService.getRevisionNotes().then((n) => setNotes(n)).catch(() => {});
-    examService.getSyllabus().then((s) => setSyllabusSubjects(s)).catch(() => {});
-    examService.getQuizzes().then((qz) => setQuizzes(qz)).catch(() => {});
-    getPomodoroState()
-      .then((ps) => {
-        setPomodoroLabel(
-          ps.status === 'running'
-            ? `Running (${ps.phase}) • ${ps.focusTitle || ps.subjectName || 'Focus'}`
-            : `${ps.status === 'paused' ? 'Paused' : 'Ready'} (${ps.focusMinutes}/${ps.breakMinutes}m)`
-        );
-      })
-      .catch(() => {});
-    examService.getFrequentlyAskedTopics().then((t) => setFrequentTopics(t)).catch(() => {});
-    bookmarksService.list().then((b) => {
-      setBookmarks(b.filter((bm) => bm.contentType === 'formula' || bm.contentType === 'note' || bm.tags?.includes('exam')));
-    }).catch(() => {});
-    progressService.getStats().then((stats) => {
-      if (stats?.recentActivity) {
-        setSolvedCount(stats.recentActivity.filter((a) => a.activityType === 'pyq_solved').length);
-      }
-    }).catch(() => {});
+    if (feature === 'pyqs') {
+      examService.getPYQs().then((q) => setPyqs(q)).catch(() => {});
+      progressService.getStats().then((stats) => {
+        if (stats?.recentActivity) {
+          setSolvedCount(stats.recentActivity.filter((a) => a.activityType === 'pyq_solved').length);
+        }
+      }).catch(() => {});
+    } else if (feature === 'formulas') {
+      examService.getFormulas().then((f) => setFormulas(f)).catch(() => {});
+    } else if (feature === 'revision') {
+      examService.getRevisionNotes().then((n) => setNotes(n)).catch(() => {});
+    } else if (feature === 'syllabus') {
+      examService.getSyllabus().then((s) => setSyllabusSubjects(s)).catch(() => {});
+    } else if (feature === 'quizzes') {
+      examService.getQuizzes().then((qz) => setQuizzes(qz)).catch(() => {});
+    } else if (feature === 'timer') {
+      reconcilePomodoroState()
+        .then(({ state: ps }) => {
+          setPomodoroLabel(
+            ps.status === 'running'
+              ? `Running (${ps.phase}) • ${ps.focusTitle || ps.subjectName || 'Focus'}`
+              : `${ps.status === 'paused' ? 'Paused' : 'Ready'} (${ps.focusMinutes}/${ps.breakMinutes}m)`
+          );
+        })
+        .catch(() => {});
+    } else if (feature === 'frequent') {
+      examService.getFrequentlyAskedTopics().then((t) => setFrequentTopics(t)).catch(() => {});
+    } else if (feature === 'bookmarks') {
+      bookmarksService.list().then((b) => {
+        setBookmarks(b.filter((bm) => bm.contentType === 'formula' || bm.contentType === 'note' || bm.tags?.includes('exam')));
+      }).catch(() => {});
+    }
   }, [feature]);
 
 

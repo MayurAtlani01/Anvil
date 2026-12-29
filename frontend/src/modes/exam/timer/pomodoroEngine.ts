@@ -6,6 +6,7 @@ import {
 } from '@/types';
 import { storage } from '@/services/storage/storage';
 import { progressService } from '@/services';
+import { claimPhaseCompletion, computeSafeElapsedMs } from '@/utils/pomodoroLifecycle';
 
 export const EXAM_POMODORO_STATE_KEY = 'anvil_exam_pomodoro_state';
 export const EXAM_POMODORO_SESSIONS_KEY = 'anvil_exam_pomodoro_sessions';
@@ -241,29 +242,30 @@ export async function reconcilePomodoroState(
       const phaseKey = `pom_${startedMs}_${state.endTimestamp}`;
 
       if (state.lastCompletedPhaseId !== phaseKey) {
-        // If delayed slightly vs long sleep, compute actual elapsed time from timestamps
-        const elapsedMs = Math.max(1000, now - startedMs);
-        // Cap recorded elapsed time if device slept past break into hours, or keep true timestamp diff if reasonable;
-        // Prompt: "recalculate elapsed time from timestamps rather than assuming the alarm fired precisely on time."
-        const actualSeconds = Math.max(1, Math.round(elapsedMs / 1000));
-        const actualMinutes = Math.max(1, Math.round(actualSeconds / 60));
+        const claimed = await claimPhaseCompletion(storage, phaseKey, now);
+        if (claimed) {
+          // Bound actual elapsed time against multi-hour laptop sleep & negative clock skew
+          const elapsedMs = computeSafeElapsedMs(startedMs, now, plannedFocusMs);
+          const actualSeconds = Math.max(1, Math.round(elapsedMs / 1000));
+          const actualMinutes = Math.max(1, Math.round(actualSeconds / 60));
 
-        const record: PomodoroSessionRecord = {
-          id: phaseKey,
-          phase: 'focus',
-          preset: state.preset,
-          plannedMinutes: state.focusMinutes,
-          actualMinutes,
-          actualSeconds,
-          startedAt: new Date(startedMs).toISOString(),
-          endedAt: new Date(now).toISOString(),
-          subjectId: state.subjectId,
-          subjectName: state.subjectName,
-          chapterId: state.chapterId,
-          chapterTitle: state.chapterTitle,
-          focusTitle: state.focusTitle,
-        };
-        sessions = await appendSessionIfUnique(record);
+          const record: PomodoroSessionRecord = {
+            id: phaseKey,
+            phase: 'focus',
+            preset: state.preset,
+            plannedMinutes: state.focusMinutes,
+            actualMinutes,
+            actualSeconds,
+            startedAt: new Date(startedMs).toISOString(),
+            endedAt: new Date(Math.min(now, startedMs + elapsedMs)).toISOString(),
+            subjectId: state.subjectId,
+            subjectName: state.subjectName,
+            chapterId: state.chapterId,
+            chapterTitle: state.chapterTitle,
+            focusTitle: state.focusTitle,
+          };
+          sessions = await appendSessionIfUnique(record);
+        }
       }
 
       const breakEndTimestamp = state.endTimestamp + plannedBreakMs;

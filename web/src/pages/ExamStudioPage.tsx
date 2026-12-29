@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -20,6 +20,13 @@ import {
 } from 'lucide-react';
 import { studioApi } from '@/services/studioApi';
 import { useStudioStore } from '@/store/useStudioStore';
+import {
+  type AutosaveStatus,
+  buildAnswerDraftPayload,
+  computeRemainingSecondsFromDeadline,
+  createTimedExamController,
+} from '@/utils/timedExamHelpers';
+import { runMappingThenEvaluate } from '@/utils/studioReliability';
 import type {
   ExamDifficulty,
   ExamGenMode,
@@ -110,8 +117,12 @@ export const ExamStudioPage: React.FC = () => {
   const [draftAnswers, setDraftAnswers] = useState<Record<string, { text: string; review: boolean }>>({});
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [autosaveStatus, setAutosaveStatus] = useState<AutosaveStatus>({ status: 'idle' });
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [submittingAttempt, setSubmittingAttempt] = useState(false);
+  const draftAnswersRef = useRef<Record<string, { text: string; review: boolean }>>({});
+  const timedControllerRef = useRef<ReturnType<typeof createTimedExamController> | null>(null);
+  const evaluateAttemptFnRef = useRef<(targetAttemptId?: string) => Promise<void>>(async () => {});
 
   // Step 4: Handwritten upload + mapping review
   const [handwrittenFile, setHandwrittenFile] = useState<File | null>(null);
@@ -167,12 +178,31 @@ export const ExamStudioPage: React.FC = () => {
     }
     setMappingDraft(mapDraft);
 
-    const totalSec = activeExam.durationMinutes * 60;
-    const elapsed = Math.max(0, activeAttempt.timeSpentSeconds || 0);
-    setRemainingSeconds(Math.max(0, totalSec - elapsed));
+    const deadlineCalc = computeRemainingSecondsFromDeadline({
+      deadlineAt: activeAttempt.deadlineAt,
+      durationMinutes: activeExam.durationMinutes,
+      timeSpentSeconds: activeAttempt.timeSpentSeconds || 0,
+    });
+    setRemainingSeconds(deadlineCalc.seconds);
+    setAutosaveStatus({ status: 'idle' });
   }, [activeAttempt?.id, activeExam?.id]);
 
-  // Countdown tick during in_progress timed attempt
+  // Keep latest draft answers synced into ref & active controller without restarting timers
+  useEffect(() => {
+    draftAnswersRef.current = draftAnswers;
+    timedControllerRef.current?.updateDrafts(draftAnswers);
+  }, [draftAnswers]);
+
+  // Keep latest server version / deadline synced into active controller
+  useEffect(() => {
+    if (!activeAttempt) return;
+    timedControllerRef.current?.syncAttemptMeta({
+      version: activeAttempt.version,
+      deadlineAt: activeAttempt.deadlineAt,
+    });
+  }, [activeAttempt?.version, activeAttempt?.deadlineAt]);
+
+  // Manage independent 1s deadline countdown and 15s autosave intervals
   useEffect(() => {
     if (
       studioStep !== 'exam' ||
@@ -180,51 +210,89 @@ export const ExamStudioPage: React.FC = () => {
       activeAttempt.status !== 'in_progress' ||
       !activeExam
     ) {
+      timedControllerRef.current?.dispose();
+      timedControllerRef.current = null;
       return;
     }
 
-    const timer = window.setInterval(() => {
-      setRemainingSeconds((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(timer);
-          void handleFinalSubmit(true);
-          return 0;
+    const controller = createTimedExamController({
+      attemptId: activeAttempt.id,
+      examId: activeExam.id,
+      initialVersion: activeAttempt.version ?? 1,
+      durationMinutes: activeExam.durationMinutes,
+      timeSpentSeconds: activeAttempt.timeSpentSeconds,
+      deadlineAt: activeAttempt.deadlineAt,
+      questions: activeExam.questions,
+      initialDrafts: draftAnswersRef.current,
+      autosaveIntervalMs: 15_000,
+      onCountdownTick: (secs) => setRemainingSeconds(secs),
+      onSaveStatusChange: (nextStatus) => {
+        setAutosaveStatus(nextStatus);
+        setSavingDraft(nextStatus.status === 'saving');
+        if (nextStatus.status === 'error' && nextStatus.error) {
+          setActionError(nextStatus.error);
         }
-        return prev - 1;
-      });
-    }, 1000);
+      },
+      onSaveDraft: async ({ attemptId, answers, timeSpentSeconds, expectedVersion }) => {
+        const updated = await studioApi.saveAttemptAnswers(
+          attemptId,
+          answers,
+          timeSpentSeconds,
+          expectedVersion
+        );
+        upsertAttempt(updated);
+        return { version: updated.version ?? expectedVersion + 1 };
+      },
+      onSubmitAttempt: async ({ attemptId, answers, timeSpentSeconds, autoTriggered }) => {
+        setSubmittingAttempt(true);
+        setActionError(null);
+        try {
+          const submitted = await studioApi.submitAttempt(attemptId, answers, timeSpentSeconds);
+          upsertAttempt(submitted);
+          setConfirmSubmitOpen(false);
+          if (autoTriggered) {
+            setActionError('Exam duration expired — answers were automatically submitted.');
+          }
+          await evaluateAttemptFnRef.current(submitted.id);
+          return submitted;
+        } finally {
+          setSubmittingAttempt(false);
+        }
+      },
+      onSubmitError: (err) => {
+        setActionError(err.message || 'Submission failed.');
+      },
+    });
 
-    return () => window.clearInterval(timer);
-  }, [studioStep, activeAttempt?.id, activeAttempt?.status]);
+    timedControllerRef.current = controller;
+    controller.start();
 
-  // Periodic autosave during timed exam
-  useEffect(() => {
-    if (
-      studioStep !== 'exam' ||
-      !activeAttempt ||
-      activeAttempt.status !== 'in_progress' ||
-      !activeExam
-    ) {
-      return;
-    }
-    const autosave = window.setInterval(() => {
-      void handleSaveDraft();
-    }, 15000);
-    return () => window.clearInterval(autosave);
-  }, [studioStep, activeAttempt?.id, draftAnswers, remainingSeconds]);
+    return () => {
+      controller.dispose();
+      if (timedControllerRef.current === controller) {
+        timedControllerRef.current = null;
+      }
+    };
+  }, [studioStep, activeAttempt?.id, activeAttempt?.status, activeExam?.id]);
 
   const buildDraftPayload = () =>
-    (activeExam?.questions || []).map((q) => ({
-      questionId: q.id,
-      typedAnswer: draftAnswers[q.id]?.text || '',
-      isMarkedForReview: Boolean(draftAnswers[q.id]?.review),
-    }));
+    buildAnswerDraftPayload(activeExam?.questions || [], draftAnswersRef.current);
 
   const handleSaveDraft = async () => {
     if (!activeAttempt || !activeExam || activeAttempt.status !== 'in_progress') return;
+    if (timedControllerRef.current) {
+      await timedControllerRef.current.triggerAutosave();
+      return;
+    }
     setSavingDraft(true);
+    setAutosaveStatus({ status: 'saving' });
     try {
-      const elapsed = Math.max(0, activeExam.durationMinutes * 60 - remainingSeconds);
+      const calc = computeRemainingSecondsFromDeadline({
+        deadlineAt: activeAttempt.deadlineAt,
+        durationMinutes: activeExam.durationMinutes,
+        timeSpentSeconds: activeAttempt.timeSpentSeconds,
+      });
+      const elapsed = Math.max(0, activeExam.durationMinutes * 60 - calc.seconds);
       const updated = await studioApi.saveAttemptAnswers(
         activeAttempt.id,
         buildDraftPayload(),
@@ -232,8 +300,11 @@ export const ExamStudioPage: React.FC = () => {
         activeAttempt.version
       );
       upsertAttempt(updated);
-    } catch {
-      // keep silent during background autosave
+      setAutosaveStatus({ status: 'saved', savedAt: new Date().toISOString() });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Autosave failed.';
+      setAutosaveStatus({ status: 'error', error: msg });
+      setActionError(msg);
     } finally {
       setSavingDraft(false);
     }
@@ -241,10 +312,19 @@ export const ExamStudioPage: React.FC = () => {
 
   const handleFinalSubmit = async (autoTriggered = false) => {
     if (!activeAttempt || !activeExam) return;
+    if (timedControllerRef.current) {
+      await timedControllerRef.current.submitFinal({ autoTriggered });
+      return;
+    }
     setSubmittingAttempt(true);
     setActionError(null);
     try {
-      const elapsed = Math.max(0, activeExam.durationMinutes * 60 - remainingSeconds);
+      const calc = computeRemainingSecondsFromDeadline({
+        deadlineAt: activeAttempt.deadlineAt,
+        durationMinutes: activeExam.durationMinutes,
+        timeSpentSeconds: activeAttempt.timeSpentSeconds,
+      });
+      const elapsed = Math.max(0, activeExam.durationMinutes * 60 - calc.seconds);
       const submitted = await studioApi.submitAttempt(
         activeAttempt.id,
         buildDraftPayload(),
@@ -279,6 +359,7 @@ export const ExamStudioPage: React.FC = () => {
       setEvaluating(false);
     }
   };
+  evaluateAttemptFnRef.current = handleEvaluateAttempt;
 
   const handleGenerateMock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -357,8 +438,8 @@ export const ExamStudioPage: React.FC = () => {
     }
   };
 
-  const handleSaveMappings = async () => {
-    if (!activeAttempt) return;
+  const handleSaveMappings = async (): Promise<boolean> => {
+    if (!activeAttempt) return false;
     setSavingMappings(true);
     setActionError(null);
     try {
@@ -370,8 +451,10 @@ export const ExamStudioPage: React.FC = () => {
       }));
       const updated = await studioApi.updateAnswerMappings(activeAttempt.id, updates);
       upsertAttempt(updated);
+      return true;
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to save question mappings.');
+      return false;
     } finally {
       setSavingMappings(false);
     }
@@ -676,7 +759,7 @@ export const ExamStudioPage: React.FC = () => {
                 {sections.map((sec, idx) => (
                   <div
                     key={idx}
-                    className="grid sm:grid-cols-5 gap-2 rounded-xl bg-[#171B22] border border-[#252A34] p-3 text-xs"
+                    className="grid sm:grid-cols-6 gap-2 rounded-xl bg-[#171B22] border border-[#252A34] p-3 text-xs"
                   >
                     <input
                       type="text"
@@ -688,6 +771,27 @@ export const ExamStudioPage: React.FC = () => {
                       }
                       className="sm:col-span-2 rounded-lg bg-[#12151A] border border-[#252A34] px-2.5 py-1.5 text-white"
                     />
+                    <select
+                      value={sec.questionType}
+                      onChange={(e) =>
+                        setSections((prev) =>
+                          prev.map((s, i) =>
+                            i === idx
+                              ? { ...s, questionType: e.target.value as ExamQuestionType }
+                              : s
+                          )
+                        )
+                      }
+                      title="Section Question Type"
+                      className="rounded-lg bg-[#12151A] border border-[#252A34] px-2 py-1.5 text-white"
+                    >
+                      <option value="short_answer">Short Answer</option>
+                      <option value="long_answer">Long Answer</option>
+                      <option value="explain">Explain</option>
+                      <option value="compare">Compare</option>
+                      <option value="numerical">Numerical</option>
+                      <option value="programming">Programming</option>
+                    </select>
                     <input
                       type="number"
                       min={1}
@@ -957,6 +1061,25 @@ export const ExamStudioPage: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-3">
+              {autosaveStatus.status === 'saved' && autosaveStatus.savedAt && (
+                <span className="text-[11px] text-[#34D399]">
+                  Saved {new Date(autosaveStatus.savedAt).toLocaleTimeString()}
+                </span>
+              )}
+              {autosaveStatus.status === 'error' && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-rose-300">
+                  <span>{autosaveStatus.conflict ? 'Version conflict' : 'Save failed'}</span>
+                  {autosaveStatus.conflict && (
+                    <button
+                      type="button"
+                      onClick={() => void refreshAll()}
+                      className="underline font-semibold hover:text-white"
+                    >
+                      Reload
+                    </button>
+                  )}
+                </span>
+              )}
               <div
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-sm font-bold border ${
                   remainingSeconds <= 300
@@ -1205,11 +1328,12 @@ export const ExamStudioPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    disabled={evaluating}
-                    onClick={async () => {
-                      await handleSaveMappings();
-                      await handleEvaluateAttempt(activeAttempt.id);
-                    }}
+                    disabled={evaluating || savingMappings}
+                    onClick={() =>
+                      void runMappingThenEvaluate(handleSaveMappings, () =>
+                        handleEvaluateAttempt(activeAttempt.id)
+                      )
+                    }
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#34D399] text-[#0B0D10] text-xs font-bold disabled:opacity-50"
                   >
                     {evaluating ? (

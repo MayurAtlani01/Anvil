@@ -5,6 +5,7 @@ import { useNotesStore } from '@/store/useNotesStore';
 import { useFlashcardsStore } from '@/store/useFlashcardsStore';
 import { useToastStore } from '@/store/useToastStore';
 import { formatDate, truncate } from '@/utils/cn';
+import { urlsMatchExact } from '@/utils/urlSafety';
 import { EmptyState } from './EmptyState';
 import { Modal } from './Modal';
 import { cn } from '@/utils/cn';
@@ -27,7 +28,7 @@ export const Notes: React.FC<NotesProps> = ({ currentUrl, className }) => {
 
   const displayNotes =
     filterScope === 'current' && currentUrl
-      ? notes.filter((n) => n.url.includes(currentUrl) || currentUrl.includes(n.url))
+      ? notes.filter((n) => urlsMatchExact(n.url, currentUrl))
       : notes;
 
   const handleSaveNote = async () => {
@@ -76,7 +77,7 @@ export const Notes: React.FC<NotesProps> = ({ currentUrl, className }) => {
                 : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
             )}
           >
-            Current Page ({notes.filter((n) => currentUrl && n.url.includes(currentUrl)).length})
+            Current Page ({notes.filter((n) => currentUrl && urlsMatchExact(n.url, currentUrl)).length})
           </button>
           <button
             type="button"

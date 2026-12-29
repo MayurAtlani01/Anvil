@@ -76,7 +76,15 @@ def require_studio_auth(
 
         payload = decode_access_token(token)
         user_id = str(payload["sub"])
-        user = db.query(StudioUser).filter(StudioUser.id == user_id, StudioUser.is_active.is_(True)).first()
+        user = (
+            db.query(StudioUser)
+            .filter(
+                StudioUser.id == user_id,
+                StudioUser.is_active.is_(True),
+                StudioUser.account_status == "active",
+            )
+            .first()
+        )
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

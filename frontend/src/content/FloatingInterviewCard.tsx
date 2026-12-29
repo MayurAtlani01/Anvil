@@ -91,7 +91,7 @@ export const FloatingInterviewCard: React.FC<FloatingInterviewCardProps> = ({
     if (!file) return;
     setIsUploading(true);
     try {
-      await interviewService.analyzeResume(file.name, '');
+      await interviewService.uploadResumeFile(file);
       setResumeName(file.name);
       setIsUploading(false);
     } catch {

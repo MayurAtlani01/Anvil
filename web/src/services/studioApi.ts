@@ -3,6 +3,7 @@ import type {
   GeneratedExam,
   MockExamGenerateRequest,
   PyqPaperExtractResponse,
+  PyqPatternAnalyzeRequest,
   PyqPatternAnalyzeResponse,
   ResourceType,
   StudioAnalytics,
@@ -12,6 +13,8 @@ import type {
   StudioSubject,
   StudioUserInfo,
 } from '@/types/studio';
+import { createAuthRefreshCoordinator } from '@/utils/authRefreshManager';
+import { fetchAllPaginated } from '@/utils/studioReliability';
 
 const WORKSPACE_STORAGE_KEY = 'anvil_web_workspace_id';
 const API_URL_STORAGE_KEY = 'anvil_web_api_url';
@@ -68,6 +71,7 @@ export function storeAuthSession(session: StudioAuthSession): void {
 }
 
 export function clearAuthSession(): void {
+  authRefreshCoordinator.bumpEpoch();
   if (typeof window === 'undefined') return;
   window.localStorage.removeItem(AUTH_ACCESS_KEY);
   window.localStorage.removeItem(AUTH_REFRESH_KEY);
@@ -82,34 +86,42 @@ function makeIdempotencyKey(prefix: string): string {
   return `${prefix}_${rand}`;
 }
 
-async function tryRefreshSession(): Promise<boolean> {
-  const refresh = typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_REFRESH_KEY) : null;
-  if (!refresh) return false;
-  try {
+const authRefreshCoordinator = createAuthRefreshCoordinator<StudioAuthSession>({
+  getRefreshToken: () =>
+    typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_REFRESH_KEY) : null,
+  onRefreshSuccess: (session) => storeAuthSession(session),
+  onRefreshFailure: () => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.removeItem(AUTH_ACCESS_KEY);
+    window.localStorage.removeItem(AUTH_REFRESH_KEY);
+    window.localStorage.removeItem(AUTH_CSRF_KEY);
+  },
+  performRefreshRequest: async (refreshToken) => {
     const res = await fetch(`${getApiBaseUrl()}/api/studio/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: refresh }),
+      body: JSON.stringify({ refreshToken }),
       credentials: 'include',
     });
     if (!res.ok) {
-      clearAuthSession();
-      return false;
+      return { ok: false };
     }
     const data = (await res.json()) as StudioAuthSession;
-    storeAuthSession(data);
-    return true;
-  } catch {
-    return false;
-  }
+    return { ok: true, session: data };
+  },
+});
+
+async function tryRefreshSession(): Promise<boolean> {
+  return authRefreshCoordinator.refreshOnce();
 }
 
-async function requestJson<T>(
+async function fetchWithAuth(
   path: string,
   options: RequestInit = {},
   includeAuthAndWorkspace = true,
-  allowRetryRefresh = true
-): Promise<T> {
+  allowRetryRefresh = true,
+  includeOptionalAuth = false
+): Promise<Response> {
   const baseUrl = getApiBaseUrl();
   const headers = new Headers(options.headers || {});
   if (includeAuthAndWorkspace) {
@@ -119,11 +131,15 @@ async function requestJson<T>(
     if (token) headers.set('Authorization', `Bearer ${token}`);
     const csrf = typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_CSRF_KEY) : null;
     if (csrf) headers.set('X-CSRF-Token', csrf);
+  } else if (includeOptionalAuth) {
+    const token = getStoredAccessToken();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
   }
   if (!(options.body instanceof FormData) && !headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
   }
 
+  const requestEpoch = authRefreshCoordinator.getEpoch();
   let res: Response;
   try {
     res = await fetch(`${baseUrl}${path}`, {
@@ -139,10 +155,27 @@ async function requestJson<T>(
 
   if (res.status === 401 && includeAuthAndWorkspace && allowRetryRefresh) {
     const refreshed = await tryRefreshSession();
-    if (refreshed) {
-      return requestJson<T>(path, options, includeAuthAndWorkspace, false);
+    if (refreshed && authRefreshCoordinator.getEpoch() === requestEpoch) {
+      return fetchWithAuth(path, options, includeAuthAndWorkspace, false, includeOptionalAuth);
     }
   }
+  return res;
+}
+
+async function requestJson<T>(
+  path: string,
+  options: RequestInit = {},
+  includeAuthAndWorkspace = true,
+  allowRetryRefresh = true,
+  includeOptionalAuth = false
+): Promise<T> {
+  const res = await fetchWithAuth(
+    path,
+    options,
+    includeAuthAndWorkspace,
+    allowRetryRefresh,
+    includeOptionalAuth
+  );
 
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
@@ -169,6 +202,7 @@ export const studioApi = {
   getCapabilities: () => requestJson<StudioCapabilities>('/api/studio/capabilities', {}, false),
 
   register: async (payload: { email: string; fullName: string; password: string }) => {
+    authRefreshCoordinator.bumpEpoch();
     const session = await requestJson<StudioAuthSession>(
       '/api/studio/auth/register',
       { method: 'POST', body: JSON.stringify(payload) },
@@ -179,6 +213,7 @@ export const studioApi = {
   },
 
   login: async (payload: { email: string; password: string }) => {
+    authRefreshCoordinator.bumpEpoch();
     const session = await requestJson<StudioAuthSession>(
       '/api/studio/auth/login',
       { method: 'POST', body: JSON.stringify(payload) },
@@ -190,6 +225,7 @@ export const studioApi = {
 
   logout: async () => {
     const refresh = typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_REFRESH_KEY) : null;
+    authRefreshCoordinator.bumpEpoch();
     try {
       await requestJson<{ status: string }>(
         '/api/studio/auth/logout',
@@ -224,13 +260,24 @@ export const studioApi = {
       method: 'DELETE',
     }),
 
-  listResources: (subjectId?: string, resourceType?: string) => {
+  listResources: (
+    subjectId?: string,
+    resourceType?: string,
+    limit: number = 50,
+    offset: number = 0
+  ) => {
     const params = new URLSearchParams();
     if (subjectId) params.set('subject_id', subjectId);
     if (resourceType) params.set('resource_type', resourceType);
-    const qs = params.toString();
-    return requestJson<StudioResource[]>(`/api/studio/resources${qs ? `?${qs}` : ''}`);
+    params.set('limit', String(limit));
+    params.set('offset', String(offset));
+    return requestJson<StudioResource[]>(`/api/studio/resources?${params.toString()}`);
   },
+
+  listAllResources: (subjectId?: string, resourceType?: string) =>
+    fetchAllPaginated((limit, offset) =>
+      studioApi.listResources(subjectId, resourceType, limit, offset)
+    ),
 
   uploadResource: (payload: {
     file: File;
@@ -263,14 +310,14 @@ export const studioApi = {
   updateResourceMetadata: (
     resourceId: string,
     payload: Partial<{
-      subjectId: string;
+      subjectId: string | null;
       resourceType: ResourceType;
-      university: string;
-      course: string;
-      semester: string;
-      examYear: number;
-      examType: string;
-      paperCode: string;
+      university: string | null;
+      course: string | null;
+      semester: string | null;
+      examYear: number | null;
+      examType: string | null;
+      paperCode: string | null;
       extractedChapters: string[];
       metadataConfirmed: boolean;
     }>
@@ -281,15 +328,12 @@ export const studioApi = {
     }),
 
   fetchResourceBlobUrl: async (resourceId: string): Promise<string> => {
-    const headers: Record<string, string> = {};
-    const ws = getWorkspaceId();
-    if (ws) headers['X-Anvil-Workspace-Id'] = ws;
-    const token = getStoredAccessToken();
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${getApiBaseUrl()}/api/studio/resources/${encodeURIComponent(resourceId)}/file`, {
-      headers,
-      credentials: 'include',
-    });
+    const res = await fetchWithAuth(
+      `/api/studio/resources/${encodeURIComponent(resourceId)}/file`,
+      { method: 'GET' },
+      true,
+      true
+    );
     if (!res.ok) throw new Error('Unable to load stored PDF.');
     const blob = await res.blob();
     return URL.createObjectURL(blob);
@@ -300,10 +344,16 @@ export const studioApi = {
       method: 'DELETE',
     }),
 
-  listExams: (subjectId?: string) => {
-    const qs = subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : '';
-    return requestJson<GeneratedExam[]>(`/api/studio/exams${qs}`);
+  listExams: (subjectId?: string, limit: number = 50, offset: number = 0) => {
+    const params = new URLSearchParams();
+    if (subjectId) params.set('subject_id', subjectId);
+    params.set('limit', String(limit));
+    params.set('offset', String(offset));
+    return requestJson<GeneratedExam[]>(`/api/studio/exams?${params.toString()}`);
   },
+
+  listAllExams: (subjectId?: string) =>
+    fetchAllPaginated((limit, offset) => studioApi.listExams(subjectId, limit, offset)),
 
   generateExam: (payload: MockExamGenerateRequest) =>
     requestJson<GeneratedExam>('/api/studio/exams/generate', {
@@ -330,10 +380,16 @@ export const studioApi = {
       method: 'DELETE',
     }),
 
-  listAttempts: (examId?: string) => {
-    const qs = examId ? `?exam_id=${encodeURIComponent(examId)}` : '';
-    return requestJson<ExamAttempt[]>(`/api/studio/attempts${qs}`);
+  listAttempts: (examId?: string, limit: number = 50, offset: number = 0) => {
+    const params = new URLSearchParams();
+    if (examId) params.set('exam_id', examId);
+    params.set('limit', String(limit));
+    params.set('offset', String(offset));
+    return requestJson<ExamAttempt[]>(`/api/studio/attempts?${params.toString()}`);
   },
+
+  listAllAttempts: (examId?: string) =>
+    fetchAllPaginated((limit, offset) => studioApi.listAttempts(examId, limit, offset)),
 
   startAttempt: (examId: string, submissionMode: 'typed' | 'handwritten_pdf') =>
     requestJson<ExamAttempt>('/api/studio/attempts/start', {
@@ -376,17 +432,11 @@ export const studioApi = {
   },
 
   fetchAnswerSheetBlobUrl: async (attemptId: string): Promise<string> => {
-    const headers: Record<string, string> = {};
-    const ws = getWorkspaceId();
-    if (ws) headers['X-Anvil-Workspace-Id'] = ws;
-    const token = getStoredAccessToken();
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(
-      `${getApiBaseUrl()}/api/studio/attempts/${encodeURIComponent(attemptId)}/answer-sheet/file`,
-      {
-        headers,
-        credentials: 'include',
-      }
+    const res = await fetchWithAuth(
+      `/api/studio/attempts/${encodeURIComponent(attemptId)}/answer-sheet/file`,
+      { method: 'GET' },
+      true,
+      true
     );
     if (!res.ok) throw new Error('Unable to load uploaded answer sheet PDF.');
     const blob = await res.blob();
@@ -441,25 +491,13 @@ export const studioApi = {
         method: 'POST',
         body: form,
       },
-      false
+      false,
+      false,
+      true
     );
   },
 
-  analyzePyqPatterns: (payload: {
-    subjectName?: string;
-    syllabusChapters?: Array<{ id: string; title: string; topics?: string[] }>;
-    questions: Array<{
-      id: string;
-      sourceDocId: string;
-      sourceFilename: string;
-      pageNumber: number;
-      questionLabel?: string | null;
-      originalText: string;
-      marks?: number | null;
-      examYear?: number | null;
-      commandWord?: string | null;
-    }>;
-  }) =>
+  analyzePyqPatterns: (payload: PyqPatternAnalyzeRequest) =>
     requestJson<PyqPatternAnalyzeResponse>(
       '/api/exam/pyq-patterns/analyze',
       {
@@ -467,6 +505,8 @@ export const studioApi = {
         headers: { 'Idempotency-Key': makeIdempotencyKey('pyq_analyze') },
         body: JSON.stringify(payload),
       },
-      false
+      false,
+      false,
+      true
     ),
 };

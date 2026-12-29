@@ -9,10 +9,16 @@ import {
   Upload,
 } from 'lucide-react';
 import { studioApi } from '@/services/studioApi';
+import { useStudioStore } from '@/store/useStudioStore';
+import {
+  buildPyqAnalyzePayload,
+  getPyqDocumentStatusBadge,
+} from '@/utils/pyqAnalyzeContract';
 import type {
   PyqAiEnrichment,
   PyqExtractedCandidate,
   PyqPaperExtractResponse,
+  PyqPatternSyllabusSubjectInput,
   PyqSimilarityGroup,
 } from '@/types/studio';
 
@@ -25,6 +31,7 @@ interface UploadedPyqDoc {
 }
 
 export const PyqExplorerPage: React.FC = () => {
+  const { subjects, resources } = useStudioStore();
   const [docs, setDocs] = useState<UploadedPyqDoc[]>([]);
   const [subjectName, setSubjectName] = useState('');
   const [processing, setProcessing] = useState(false);
@@ -74,12 +81,39 @@ export const PyqExplorerPage: React.FC = () => {
     setProcessing(false);
 
     if (allQuestions.length > 0) {
+      const syllabusSubjects: PyqPatternSyllabusSubjectInput[] = subjects.map((sub) => {
+        const subChapters = resources
+          .filter((r) => r.subjectId === sub.id && r.extractedChapters.length > 0)
+          .flatMap((r) =>
+            r.extractedChapters.map((ch, idx) => ({
+              id: `${r.id}_ch_${idx}`,
+              title: ch,
+              topics: [] as string[],
+            }))
+          );
+        return {
+          id: sub.id,
+          name: sub.name,
+          chapters: subChapters,
+        };
+      });
+
+      const payload = buildPyqAnalyzePayload({
+        questions: allQuestions,
+        subjectName,
+        syllabusSubjects,
+      });
+
+      if (payload.questions.length === 0) {
+        setErrorMsg(
+          `Extracted ${allQuestions.length} candidate fragment(s), but none met the minimum 5-character question requirement for AI classification.`
+        );
+        return;
+      }
+
       setAnalyzingAi(true);
       try {
-        const aiRes = await studioApi.analyzePyqPatterns({
-          subjectName: subjectName.trim() || undefined,
-          questions: allQuestions.slice(0, 120),
-        });
+        const aiRes = await studioApi.analyzePyqPatterns(payload);
         const map: Record<string, PyqAiEnrichment> = {};
         for (const e of aiRes.enrichments) map[e.questionId] = e;
         setEnrichments(map);
@@ -186,17 +220,23 @@ export const PyqExplorerPage: React.FC = () => {
                 <div className="min-w-0 flex items-center gap-2">
                   <FileText className="w-4 h-4 text-[#34D399] shrink-0" />
                   <span className="font-medium text-white truncate">{doc.file.name}</span>
-                  {doc.extracted && (
-                    <span
-                      className={`text-[10px] px-2 py-0.5 rounded-full ${
-                        doc.extracted.status === 'extracted'
-                          ? 'bg-[#34D399]/15 text-[#34D399]'
-                          : 'bg-amber-500/15 text-amber-300'
-                      }`}
-                    >
-                      {doc.extracted.status === 'extracted'
-                        ? `${doc.extracted.questions.length} Qs extracted`
-                        : 'Scanned / Low text'}
+                  {doc.extracted && (() => {
+                    const badge = getPyqDocumentStatusBadge(doc.extracted);
+                    const toneCls =
+                      badge.tone === 'ok'
+                        ? 'bg-[#34D399]/15 text-[#34D399]'
+                        : badge.tone === 'error'
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'bg-amber-500/15 text-amber-300';
+                    return (
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full ${toneCls}`}>
+                        {badge.label}
+                      </span>
+                    );
+                  })()}
+                  {doc.error && !doc.extracted && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300">
+                      {doc.error}
                     </span>
                   )}
                 </div>
@@ -352,6 +392,7 @@ export const PyqExplorerPage: React.FC = () => {
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
                   <span>
                     {q.sourceFilename} · p.{q.pageNumber}
+                    {q.questionNumber ? ` · Q${q.questionNumber}` : ''}
                     {q.examYear ? ` · ${q.examYear}` : ''}
                     {q.marks ? ` · ${q.marks} Marks` : ''}
                   </span>

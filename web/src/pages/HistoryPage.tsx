@@ -22,19 +22,43 @@ export const HistoryPage: React.FC = () => {
     refreshAll,
   } = useStudioStore();
 
+  const [deletingExamId, setDeletingExamId] = React.useState<string | null>(null);
+  const [historyError, setHistoryError] = React.useState<string | null>(null);
+  const activeBlobUrlsRef = React.useRef<string[]>([]);
+
+  React.useEffect(() => {
+    return () => {
+      for (const u of activeBlobUrlsRef.current) {
+        URL.revokeObjectURL(u);
+      }
+      activeBlobUrlsRef.current = [];
+    };
+  }, []);
+
   const examMap = new Map(exams.map((e) => [e.id, e]));
 
   const openAnswerSheetPdf = async (attemptId: string) => {
+    setHistoryError(null);
     try {
       const url = await studioApi.fetchAnswerSheetBlobUrl(attemptId);
+      activeBlobUrlsRef.current.push(url);
       window.open(url, '_blank', 'noopener,noreferrer');
-    } catch {
-      // handled gracefully
+      window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+        activeBlobUrlsRef.current = activeBlobUrlsRef.current.filter((u) => u !== url);
+      }, 60_000);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Unable to open answer sheet PDF.');
     }
   };
 
   return (
     <div className="space-y-6">
+      {historyError && (
+        <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-200">
+          {historyError}
+        </div>
+      )}
       {/* Generated Mock Exams */}
       <div className="rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-4">
         <div className="flex items-center justify-between">
@@ -89,12 +113,24 @@ export const HistoryPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    disabled={deletingExamId === exam.id}
                     onClick={async () => {
-                      await studioApi.deleteExam(exam.id);
-                      removeExam(exam.id);
-                      void refreshAll();
+                      if (deletingExamId) return;
+                      setDeletingExamId(exam.id);
+                      setHistoryError(null);
+                      try {
+                        await studioApi.deleteExam(exam.id);
+                        removeExam(exam.id);
+                        void refreshAll();
+                      } catch (err) {
+                        setHistoryError(
+                          err instanceof Error ? err.message : 'Failed to delete exam paper.'
+                        );
+                      } finally {
+                        setDeletingExamId(null);
+                      }
                     }}
-                    className="p-1.5 rounded-lg text-[#6B7280] hover:text-rose-400 hover:bg-rose-500/10"
+                    className="p-1.5 rounded-lg text-[#6B7280] hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40"
                     title="Delete exam"
                   >
                     <Trash2 className="w-4 h-4" />

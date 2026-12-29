@@ -146,14 +146,22 @@ def complete_idempotent_operation(
 
 
 def fail_idempotent_operation(db: Session, record_id: Optional[str]) -> None:
+    """Mark an idempotency record as failed without masking the caller's original exception."""
     if not record_id:
         return
     try:
         db.rollback()
     except Exception:
         pass
-    rec = db.query(IdempotencyRecord).filter(IdempotencyRecord.id == record_id).first()
-    if not rec:
-        return
-    rec.status = "failed"
-    db.commit()
+    try:
+        rec = db.query(IdempotencyRecord).filter(IdempotencyRecord.id == record_id).first()
+        if not rec:
+            return
+        if rec.status != "completed":
+            rec.status = "failed"
+            db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass

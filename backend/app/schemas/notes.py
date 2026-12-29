@@ -1,6 +1,7 @@
 from typing import List, Optional
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from app.core.url_utils import normalize_http_url
 
 
 class NoteCreate(BaseModel):
@@ -12,6 +13,11 @@ class NoteCreate(BaseModel):
     tags: List[str] = Field(default_factory=list)
 
     model_config = ConfigDict(populate_by_name=True)
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, v: str) -> str:
+        return normalize_http_url(v)
 
 
 class NoteUpdate(BaseModel):

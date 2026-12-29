@@ -48,7 +48,7 @@ export const Progress: React.FC<ProgressProps> = ({ className, onNavigateMode })
 
           <div className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center space-y-1">
             <span className="text-2xs font-semibold text-zinc-400 uppercase tracking-wider block">
-              Cards Mastered
+              Cards Reviewed
             </span>
             <div className="text-sm font-bold text-zinc-600 dark:text-zinc-400">0 Cards</div>
           </div>
@@ -104,7 +104,7 @@ export const Progress: React.FC<ProgressProps> = ({ className, onNavigateMode })
               {stats.cardsReviewed}
             </div>
             <div className="text-2xs text-zinc-500 dark:text-zinc-400 font-medium mt-0.5">
-              Cards Mastered
+              Cards Reviewed ({stats.cardsDueToday} Due)
             </div>
           </div>
         </div>
@@ -120,6 +120,36 @@ export const Progress: React.FC<ProgressProps> = ({ className, onNavigateMode })
             </div>
             <div className="text-2xs text-emerald-700 dark:text-emerald-400 font-medium mt-0.5">
               Questions Solved
+            </div>
+          </div>
+        </div>
+
+        {/* Accuracy Rate */}
+        <div className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center gap-2.5 shadow-subtle">
+          <div className="w-8 h-8 rounded-md bg-sky-100 dark:bg-sky-900/40 flex items-center justify-center text-sky-600 dark:text-sky-300 shrink-0">
+            <TrendingUp className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="text-base font-bold leading-none text-zinc-900 dark:text-zinc-100">
+              {stats.accuracyRate}%
+            </div>
+            <div className="text-2xs text-zinc-500 dark:text-zinc-400 font-medium mt-0.5">
+              Accuracy Rate
+            </div>
+          </div>
+        </div>
+
+        {/* Interviews Completed */}
+        <div className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center gap-2.5 shadow-subtle">
+          <div className="w-8 h-8 rounded-md bg-violet-100 dark:bg-violet-900/40 flex items-center justify-center text-violet-600 dark:text-violet-300 shrink-0">
+            <BookOpen className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="text-base font-bold leading-none text-zinc-900 dark:text-zinc-100">
+              {stats.interviewsCompleted}
+            </div>
+            <div className="text-2xs text-zinc-500 dark:text-zinc-400 font-medium mt-0.5">
+              Interviews Completed
             </div>
           </div>
         </div>

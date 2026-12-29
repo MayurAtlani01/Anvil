@@ -12,6 +12,10 @@ import {
 } from 'lucide-react';
 import { studioApi } from '@/services/studioApi';
 import { useStudioStore } from '@/store/useStudioStore';
+import {
+  buildResourceMetadataPatch,
+  validateClientPdfSize,
+} from '@/utils/studioReliability';
 import type { ResourceType, StudioResource } from '@/types/studio';
 
 const RESOURCE_TYPE_LABELS: Record<ResourceType, string> = {
@@ -38,6 +42,18 @@ export const MyResourcesPage: React.FC = () => {
     removeResource,
     refreshAll,
   } = useStudioStore();
+  const [deletingSubjectId, setDeletingSubjectId] = useState<string | null>(null);
+  const [deletingResourceId, setDeletingResourceId] = useState<string | null>(null);
+  const activeBlobUrlsRef = React.useRef<string[]>([]);
+
+  React.useEffect(() => {
+    return () => {
+      for (const u of activeBlobUrlsRef.current) {
+        URL.revokeObjectURL(u);
+      }
+      activeBlobUrlsRef.current = [];
+    };
+  }, []);
 
   const [newSubjectName, setNewSubjectName] = useState('');
   const [newSubjectCode, setNewSubjectCode] = useState('');
@@ -89,9 +105,15 @@ export const MyResourcesPage: React.FC = () => {
     if (!files) return;
     const incoming = Array.from(files);
     const pdfs: File[] = [];
+    const maxMb = 25;
     for (const f of incoming) {
       if (!f.name.toLowerCase().endsWith('.pdf') && f.type !== 'application/pdf') {
         setLocalError(`Skipped "${f.name}" — only PDF files are supported.`);
+        continue;
+      }
+      const sizeCheck = validateClientPdfSize(f, maxMb);
+      if (!sizeCheck.valid) {
+        setLocalError(sizeCheck.error || `"${f.name}" exceeds size limit.`);
         continue;
       }
       if (!pendingFiles.some((existing) => existing.name === f.name && existing.size === f.size)) {
@@ -143,7 +165,12 @@ export const MyResourcesPage: React.FC = () => {
   const handlePreviewPdf = async (resourceId: string) => {
     try {
       const blobUrl = await studioApi.fetchResourceBlobUrl(resourceId);
+      activeBlobUrlsRef.current.push(blobUrl);
       window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      window.setTimeout(() => {
+        URL.revokeObjectURL(blobUrl);
+        activeBlobUrlsRef.current = activeBlobUrlsRef.current.filter((u) => u !== blobUrl);
+      }, 60_000);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Failed to open PDF preview.');
     }
@@ -159,15 +186,15 @@ export const MyResourcesPage: React.FC = () => {
   const handleSaveMetadata = async () => {
     if (!editingResource) return;
     try {
-      const updated = await studioApi.updateResourceMetadata(editingResource.id, {
-        examYear: editYear.trim() ? Number(editYear.trim()) : undefined,
-        university: editUniversity.trim() || undefined,
-        extractedChapters: editChapters
-          .split(',')
-          .map((c) => c.trim())
-          .filter(Boolean),
-        metadataConfirmed: true,
-      });
+      const updated = await studioApi.updateResourceMetadata(
+        editingResource.id,
+        buildResourceMetadataPatch({
+          examYearInput: editYear,
+          universityInput: editUniversity,
+          chaptersInput: editChapters,
+          metadataConfirmed: true,
+        })
+      );
       upsertResource(updated);
       setEditingResource(null);
     } catch (err) {
@@ -233,11 +260,23 @@ export const MyResourcesPage: React.FC = () => {
                 {subj.code && <span className="text-[10px] font-mono text-[#9CA3AF]">{subj.code}</span>}
                 <button
                   type="button"
+                  disabled={deletingSubjectId === subj.id}
                   onClick={async () => {
-                    await studioApi.deleteSubject(subj.id);
-                    removeSubject(subj.id);
+                    if (deletingSubjectId) return;
+                    setDeletingSubjectId(subj.id);
+                    setLocalError(null);
+                    try {
+                      await studioApi.deleteSubject(subj.id);
+                      removeSubject(subj.id);
+                    } catch (err) {
+                      setLocalError(
+                        err instanceof Error ? err.message : 'Failed to delete subject.'
+                      );
+                    } finally {
+                      setDeletingSubjectId(null);
+                    }
                   }}
-                  className="text-[#6B7280] hover:text-rose-400"
+                  className="text-[#6B7280] hover:text-rose-400 disabled:opacity-40"
                   title="Delete subject"
                 >
                   <Trash2 className="w-3 h-3" />
@@ -499,11 +538,23 @@ export const MyResourcesPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
+                        disabled={deletingResourceId === res.id}
                         onClick={async () => {
-                          await studioApi.deleteResource(res.id);
-                          removeResource(res.id);
+                          if (deletingResourceId) return;
+                          setDeletingResourceId(res.id);
+                          setLocalError(null);
+                          try {
+                            await studioApi.deleteResource(res.id);
+                            removeResource(res.id);
+                          } catch (err) {
+                            setLocalError(
+                              err instanceof Error ? err.message : 'Failed to delete resource.'
+                            );
+                          } finally {
+                            setDeletingResourceId(null);
+                          }
                         }}
-                        className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-rose-400 hover:bg-rose-500/10"
+                        className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40"
                         title="Delete resource"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

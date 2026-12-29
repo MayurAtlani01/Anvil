@@ -5,10 +5,16 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
 from pypdf import PdfReader, PdfWriter
 
+from sqlalchemy.orm import Session
 from app.core.config import settings
-from app.db.models import GeneratedExam, GeneratedExamQuestion, StudioResource
+from app.db.models import GeneratedExam, GeneratedExamQuestion, StudioResource, StudioSubject
 from app.schemas.studio import MockExamGenerateRequest, StudioCapabilitiesResponse
-from app.services.ai_service import _sanitize_untrusted_delimiters, ai_service
+from app.services.ai_service import (
+    _sanitize_untrusted_delimiters,
+    ai_service,
+    empty_usage,
+    merge_usage,
+)
 from app.services.pyq_parser import (
     extract_metadata_hints,
     extract_pdf_pages_pypdf,
@@ -122,7 +128,7 @@ def inspect_study_resource_pdf(
                 filename=filename,
                 exam_year=year,
             )
-            questions = [q.model_dump() for q in parsed_qs]
+            questions = [q.model_dump() if hasattr(q, "model_dump") else dict(q) for q in parsed_qs]
     else:
         warnings.append(
             "PDF contains minimal selectable text (likely scanned or image-based). Verify metadata manually or upload a clearer copy."
@@ -198,6 +204,81 @@ def reconcile_question_marks(
         safety += 1
 
     return questions
+
+
+SAFE_STUDIO_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{4,80}$")
+
+
+def validate_studio_mock_exam_scope(
+    db: Session,
+    workspace_id: str,
+    subject_id: Optional[str],
+    resource_ids: List[str],
+    focus_topics: List[str],
+) -> Tuple[Optional[StudioSubject], List[StudioResource]]:
+    """Strictly validate subject & resource IDs belong to workspace and are usable before generation/enqueue."""
+    subject: Optional[StudioSubject] = None
+    if subject_id:
+        clean_sid = (subject_id or "").strip()
+        if not SAFE_STUDIO_ID_RE.match(clean_sid):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid subjectId format.")
+        subject = (
+            db.query(StudioSubject)
+            .filter(StudioSubject.id == clean_sid, StudioSubject.workspace_id == workspace_id)
+            .first()
+        )
+        if not subject:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
+
+    resources: List[StudioResource] = []
+    if resource_ids:
+        unique_rids: List[str] = []
+        seen_rids = set()
+        for raw_rid in resource_ids:
+            clean_rid = (raw_rid or "").strip()
+            if not SAFE_STUDIO_ID_RE.match(clean_rid):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid resourceId format.")
+            if clean_rid not in seen_rids:
+                seen_rids.add(clean_rid)
+                unique_rids.append(clean_rid)
+
+        found_rows = (
+            db.query(StudioResource)
+            .filter(StudioResource.workspace_id == workspace_id, StudioResource.id.in_(unique_rids))
+            .all()
+        )
+        by_id = {r.id: r for r in found_rows}
+        if len(by_id) != len(unique_rids):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="One or more selected resources were not found.",
+            )
+        for rid in unique_rids:
+            res_obj = by_id[rid]
+            if res_obj.extraction_status == "failed":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="One or more selected resources failed extraction and cannot be used.",
+                )
+            resources.append(res_obj)
+    elif subject:
+        resources = (
+            db.query(StudioResource)
+            .filter(
+                StudioResource.workspace_id == workspace_id,
+                StudioResource.subject_id == subject.id,
+                StudioResource.extraction_status != "failed",
+            )
+            .all()
+        )
+
+    if not resources and not focus_topics:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Select at least one uploaded study resource or provide explicit focusTopics to generate a mock paper.",
+        )
+
+    return subject, resources
 
 
 async def generate_mock_exam_with_ai(
@@ -298,7 +379,7 @@ async def generate_mock_exam_with_ai(
         "}"
     )
 
-    parsed = await ai_service._call_llm_exam_safe(prompt, system_instruction)
+    parsed, llm_usage = await ai_service._call_llm_exam_safe_with_usage(prompt, system_instruction)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("questions"), list) or not parsed["questions"]:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -381,7 +462,7 @@ async def generate_mock_exam_with_ai(
         "questions": cleaned_questions,
     }
     if return_usage:
-        return result_payload, dict(ai_service.last_usage)
+        return result_payload, llm_usage
     return result_payload
 
 
@@ -499,7 +580,8 @@ async def process_handwritten_answer_sheet(
     raw_bytes: bytes,
     filename: str,
     exam_questions: List[GeneratedExamQuestion],
-) -> Dict[str, Any]:
+    return_usage: bool = False,
+) -> Any:
     """Process a multi-page handwritten or typed answer-sheet PDF cleanly.
 
     Uses selectable text when sufficient, and routes scanned/handwritten pages through the configured
@@ -527,6 +609,7 @@ async def process_handwritten_answer_sheet(
 
     merged_segments: List[Dict[str, Any]] = []
     warnings: List[str] = []
+    ocr_usage = empty_usage()
 
     for page_idx, p_info in enumerate(pages_info):
         page_num = int(p_info.get("pageNumber") or (page_idx + 1))
@@ -596,12 +679,13 @@ async def process_handwritten_answer_sheet(
             "}"
         )
 
-        parsed = await ai_service._call_llm_exam_safe(
+        parsed, page_usage = await ai_service._call_llm_exam_safe_with_usage(
             prompt=prompt,
             system_instruction=sys_instr,
             image_base64=b64_payload,
             mime_type=mime_type,
         )
+        ocr_usage = merge_usage(ocr_usage, page_usage)
         segments = parsed.get("segments") if isinstance(parsed, dict) else None
         if not isinstance(segments, list) or not segments:
             warnings.append(f"Page {page_num}: No recognizable answer text was detected.")
@@ -686,17 +770,21 @@ async def process_handwritten_answer_sheet(
                     }
                 )
 
-    return {
+    payload = {
         "pageCount": page_count,
         "warnings": warnings,
         "answers": resolved_answers,
     }
+    if return_usage:
+        return payload, ocr_usage
+    return payload
 
 
 async def evaluate_question_answer_with_ai(
     question: GeneratedExamQuestion,
     answer_text: str,
-) -> Dict[str, Any]:
+    return_usage: bool = False,
+) -> Any:
     """Evaluate a single student answer strictly against question marks, rubric points, and source provenance."""
     ai_service._ensure_configured()
 
@@ -742,7 +830,7 @@ async def evaluate_question_answer_with_ai(
         "}"
     )
 
-    parsed = await ai_service._call_llm_exam_safe(prompt, system_instruction)
+    parsed, eval_usage = await ai_service._call_llm_exam_safe_with_usage(prompt, system_instruction)
     if not isinstance(parsed, dict):
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -773,7 +861,7 @@ async def evaluate_question_answer_with_ai(
             }
         )
 
-    return {
+    eval_result = {
         "max_marks": max_m,
         "awarded_marks": awarded,
         "confidence": conf,
@@ -789,3 +877,6 @@ async def evaluate_question_answer_with_ai(
         "rubric_breakdown": clean_breakdown,
         "ai_disclaimer": AI_EVAL_DISCLAIMER,
     }
+    if return_usage:
+        return eval_result, eval_usage
+    return eval_result

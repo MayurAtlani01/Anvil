@@ -97,19 +97,24 @@ export const SyllabusTracker: React.FC<SyllabusTrackerProps> = ({
     detail: string;
   } | null>(null);
 
+  const hasAutoExpandedRef = React.useRef(false);
+
   useEffect(() => {
     loadSyllabus();
   }, [loadSyllabus]);
 
-  // Auto-expand newly loaded subjects once if none expanded yet
+  // Auto-expand first subject ONCE on initial load so user can still collapse all subjects
   useEffect(() => {
-    if (syllabusSubjects.length > 0 && expandedSubjectIds.size === 0) {
-      setExpandedSubjectIds(new Set([syllabusSubjects[0].id]));
-      if (syllabusSubjects[0].chapters.length > 0) {
-        setExpandedChapterIds(new Set([syllabusSubjects[0].chapters[0].id]));
+    if (!hasAutoExpandedRef.current && syllabusSubjects.length > 0) {
+      hasAutoExpandedRef.current = true;
+      if (expandedSubjectIds.size === 0) {
+        setExpandedSubjectIds(new Set([syllabusSubjects[0].id]));
+        if (syllabusSubjects[0].chapters.length > 0) {
+          setExpandedChapterIds(new Set([syllabusSubjects[0].chapters[0].id]));
+        }
       }
     }
-  }, [syllabusSubjects, expandedSubjectIds.size]);
+  }, [syllabusSubjects]);
 
   const overall = calculateOverallSyllabusProgress(syllabusSubjects);
   const pendingCount = overall.total - overall.completed;

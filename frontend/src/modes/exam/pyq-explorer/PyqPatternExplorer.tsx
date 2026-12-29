@@ -325,33 +325,64 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
         primarySubjectId
       );
 
-      // AI classification + pattern similarity pass (bounded, graceful fallback on 503/offline)
+      // AI classification + pattern similarity pass across bounded chunks
       setProgressMessage(`Analysing ${enrichedQuestions.length} extracted questions...`);
       let aiStatus: PyqPatternReport['aiAnalysisStatus'] = 'deterministic_only';
       let aiNotice: string | undefined;
       let aiGroups: PyqPatternReport['similarityGroups'] = [];
 
       try {
-        const aiRes = await analyzePyqPatternsWithAi({
-          questions: enrichedQuestions.slice(0, 200).map((q) => ({
-            id: q.id,
-            text: q.originalText,
-            examYear: q.examYear,
-            marks: q.marks ?? undefined,
+        const { chunkQuestionsForPyqAnalysis } = await import('@/utils/sprint4Helpers');
+        const { batches, truncatedCount } = chunkQuestionsForPyqAnalysis(
+          enrichedQuestions,
+          200,
+          600
+        );
+        const syllabusPayload = syllabusSubjects.map((s) => ({
+          id: s.id,
+          name: s.name,
+          chapters: s.chapters.map((ch) => ({
+            id: ch.id,
+            title: ch.title,
+            topics: ch.topics.map((t) => t.title),
           })),
-          subjectHint: primarySubjectName,
-          syllabusSubjects: syllabusSubjects.map((s) => ({
-            id: s.id,
-            name: s.name,
-            chapters: s.chapters.map((ch) => ({
-              id: ch.id,
-              title: ch.title,
-              topics: ch.topics.map((t) => t.title),
-            })),
-          })),
-        });
+        }));
 
-        const enrichMap = new Map(aiRes.enrichments.map((e) => [e.questionId, e]));
+        const enrichMap = new Map<string, any>();
+        for (let bIdx = 0; bIdx < batches.length; bIdx += 1) {
+          const chunk = batches[bIdx];
+          if (batches.length > 1) {
+            setProgressMessage(
+              `Analysing chunk ${bIdx + 1}/${batches.length} (${enrichedQuestions.length} questions)...`
+            );
+          }
+          const aiRes = await analyzePyqPatternsWithAi({
+            questions: chunk.map((q) => ({
+              id: q.id,
+              text: q.originalText,
+              examYear: q.examYear,
+              marks: q.marks ?? undefined,
+            })),
+            subjectHint: primarySubjectName,
+            syllabusSubjects: syllabusPayload,
+          });
+          for (const enr of aiRes.enrichments) {
+            enrichMap.set(enr.questionId, enr);
+          }
+          for (const g of aiRes.similarityGroups) {
+            aiGroups.push({
+              id: `${bIdx}_${g.groupId}`,
+              conceptLabel: g.conceptLabel,
+              matchKind: g.matchKind,
+              rationale: g.rationale,
+              questionIds: g.questionIds,
+              confidence: g.confidence,
+              source: 'ai',
+              reviewStatus: 'suggested',
+            });
+          }
+        }
+
         enrichedQuestions = enrichedQuestions.map((q) => {
           const enr = enrichMap.get(q.id);
           if (!enr) return q;
@@ -370,17 +401,10 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
           };
         });
 
-        aiGroups = aiRes.similarityGroups.map((g) => ({
-          id: g.groupId,
-          conceptLabel: g.conceptLabel,
-          matchKind: g.matchKind,
-          rationale: g.rationale,
-          questionIds: g.questionIds,
-          confidence: g.confidence,
-          source: 'ai',
-          reviewStatus: 'suggested',
-        }));
-        aiStatus = 'completed';
+        aiStatus = truncatedCount > 0 ? 'deterministic_only' : 'completed';
+        if (truncatedCount > 0) {
+          aiNotice = `AI pattern classification covered the first ${enrichedQuestions.length - truncatedCount} questions; ${truncatedCount} additional question(s) used deterministic similarity counts only (600-question batch limit).`;
+        }
       } catch (err) {
         aiStatus = 'ai_unavailable';
         aiNotice =
@@ -425,9 +449,27 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
     }
   };
 
-  const handleRebuildReport = async (
+  const pendingSaveTimerRef = React.useRef<number | null>(null);
+  const pendingRebuiltRef = React.useRef<PyqPatternReport | null>(null);
+
+  const flushPendingReportSave = async () => {
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = null;
+    }
+    const pending = pendingRebuiltRef.current;
+    pendingRebuiltRef.current = null;
+    if (pending) {
+      const saved = await savePyqPatternReport(pending);
+      setActiveReport((cur) => (cur && cur.id === saved.id ? cur : saved));
+      await refreshHistory();
+    }
+  };
+
+  const handleRebuildReport = (
     nextQuestions: PyqExtractedQuestion[],
-    nextGroups: PyqPatternReport['similarityGroups']
+    nextGroups: PyqPatternReport['similarityGroups'],
+    immediate: boolean = false
   ) => {
     if (!activeReport) return;
     const rebuilt = buildPyqPatternReport({
@@ -442,9 +484,18 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
       similarityGroups: nextGroups,
       syllabusSubjects,
     });
-    const saved = await savePyqPatternReport(rebuilt);
-    setActiveReport(saved);
-    await refreshHistory();
+    setActiveReport(rebuilt);
+    pendingRebuiltRef.current = rebuilt;
+    if (immediate) {
+      void flushPendingReportSave();
+      return;
+    }
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+    }
+    pendingSaveTimerRef.current = window.setTimeout(() => {
+      void flushPendingReportSave();
+    }, 250);
   };
 
   if (stage === 'review' && activeReport) {
@@ -466,16 +517,22 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
           const next = activeReport.questions.map((q) =>
             q.id === id ? { ...q, removed: true } : q
           );
-          handleRebuildReport(next, activeReport.similarityGroups);
+          handleRebuildReport(next, activeReport.similarityGroups, true);
         }}
         onUpdateGroupStatus={(groupId, status) => {
           const nextGroups = activeReport.similarityGroups.map((g) =>
             g.id === groupId ? { ...g, reviewStatus: status } : g
           );
-          handleRebuildReport(activeReport.questions, nextGroups);
+          handleRebuildReport(activeReport.questions, nextGroups, true);
         }}
-        onBackToUpload={() => setStage('upload')}
-        onFinalizeReport={() => setStage('report')}
+        onBackToUpload={() => {
+          void flushPendingReportSave();
+          setStage('upload');
+        }}
+        onFinalizeReport={() => {
+          void flushPendingReportSave();
+          setStage('report');
+        }}
       />
     );
   }

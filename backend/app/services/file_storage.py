@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import time
 from typing import Iterable, List
+from urllib.parse import quote
 import uuid
 from fastapi import HTTPException, status
 
@@ -12,6 +13,28 @@ from app.core.config import settings
 SAFE_WORKSPACE_RE = re.compile(r"^[a-zA-Z0-9_-]{8,80}$")
 SAFE_CATEGORY_RE = re.compile(r"^[a-z0-9_-]{2,40}$")
 PDF_MAGIC = b"%PDF-"
+_CTRL_AND_HEADER_RE = re.compile(r'[\x00-\x1f\x7f"\\;]+')
+
+
+def sanitize_download_filename(filename: str, fallback: str = "document.pdf") -> str:
+    """Strip path traversal, quotes, semicolons, and CR/LF control bytes from filenames."""
+    raw = (filename or "").replace("\\", "/").split("/")[-1]
+    cleaned = raw.replace("..", "")
+    cleaned = _CTRL_AND_HEADER_RE.sub("", cleaned).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        return fallback
+    return cleaned[:180]
+
+
+def build_content_disposition(filename: str, disposition: str = "inline") -> str:
+    """Construct a safe RFC 5987 Content-Disposition header preventing header injection."""
+    safe_unicode = sanitize_download_filename(filename)
+    ascii_fallback = safe_unicode.encode("ascii", "ignore").decode("ascii").strip()
+    ascii_fallback = _CTRL_AND_HEADER_RE.sub("", ascii_fallback) or "document.pdf"
+    encoded = quote(safe_unicode, safe="")
+    mode = "attachment" if disposition == "attachment" else "inline"
+    return f"{mode}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
 # Security note: Antivirus/ClamAV scanning is not integrated in this repository; uploaded files
 # undergo extension, MIME, magic-byte, page-count, encryption, and extracted-text-size checks
 # and are stored privately outside public static routes under server-generated UUID keys.
@@ -28,7 +51,7 @@ def validate_workspace_id(workspace_id: str) -> str:
 
 
 def validate_pdf_payload(filename: str, content_type: str | None, raw_bytes: bytes) -> str:
-    safe_name = os.path.basename((filename or "document.pdf").strip()) or "document.pdf"
+    safe_name = sanitize_download_filename(filename or "document.pdf")
     max_bytes = max(1, settings.MAX_STUDIO_PDF_MB) * 1024 * 1024
 
     if not raw_bytes:

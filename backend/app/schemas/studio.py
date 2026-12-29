@@ -252,7 +252,7 @@ class EvaluationAuditLogResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
     id: str
-    evaluationId: str = Field(validation_alias="evaluation_id")
+    evaluationId: Optional[str] = Field(None, validation_alias="evaluation_id")
     attemptId: str = Field(validation_alias="attempt_id")
     actorUserId: Optional[str] = Field(None, validation_alias="actor_user_id")
     actorRole: str = Field(validation_alias="actor_role")

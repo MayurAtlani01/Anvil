@@ -3,6 +3,33 @@ import {
   EXAM_POMODORO_ALARM_NAME,
   reconcilePomodoroState,
 } from '@/modes/exam/timer/pomodoroEngine';
+import { resolveSidePanelOpenState } from '@/utils/mv3Lifecycle';
+import { resolveReadingToolbarActionTarget } from '@/utils/readingNav';
+
+function setSidePanelOpenFlag(open: boolean) {
+  isSidePanelOpen = open;
+  if (typeof chrome !== 'undefined' && chrome.storage?.session?.set) {
+    chrome.storage.session.set({ anvil_sidepanel_open: open }).catch(() => {});
+  }
+  if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+    chrome.storage.local.set({ anvil_sidepanel_open: open }).catch(() => {});
+  }
+}
+
+async function getDurableSidePanelOpenState(): Promise<boolean> {
+  let sessionOpen: boolean | null = null;
+  if (typeof chrome !== 'undefined' && chrome.storage?.session?.get) {
+    try {
+      const res = await chrome.storage.session.get(['anvil_sidepanel_open']);
+      if (typeof res.anvil_sidepanel_open === 'boolean') {
+        sessionOpen = res.anvil_sidepanel_open;
+      }
+    } catch {
+      sessionOpen = null;
+    }
+  }
+  return resolveSidePanelOpenState(isSidePanelOpen, sessionOpen);
+}
 
 // Set panel behavior: Clicking extension action opens Popup (Popup provides quick actions & one-click Side Panel launch)
 if (typeof chrome !== 'undefined' && chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
@@ -17,11 +44,9 @@ let isSidePanelOpen = false;
 if (typeof chrome !== 'undefined' && chrome.runtime?.onConnect) {
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name === 'anvil_sidepanel_port') {
-      isSidePanelOpen = true;
-      chrome.storage.local.set({ anvil_sidepanel_open: true });
+      setSidePanelOpenFlag(true);
       port.onDisconnect.addListener(() => {
-        isSidePanelOpen = false;
-        chrome.storage.local.set({ anvil_sidepanel_open: false });
+        setSidePanelOpenFlag(false);
       });
     }
   });
@@ -119,14 +144,12 @@ function openFallbackPanel(tabId?: number, sendResponse?: (res: any) => void) {
       if (sendResponse) sendResponse({ success: true, method: 'window', state: 'opened' });
     }).catch(() => {
       chrome.tabs.create({ url: panelUrl });
-      isSidePanelOpen = true;
-      chrome.storage.local.set({ anvil_sidepanel_open: true });
+      setSidePanelOpenFlag(true);
       if (sendResponse) sendResponse({ success: true, method: 'tab', state: 'opened' });
     });
   } else if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.create) {
     chrome.tabs.create({ url: panelUrl });
-    isSidePanelOpen = true;
-    chrome.storage.local.set({ anvil_sidepanel_open: true });
+    setSidePanelOpenFlag(true);
     if (sendResponse) sendResponse({ success: true, method: 'tab', state: 'opened' });
   }
 }
@@ -145,8 +168,7 @@ function openSidePanelHelper(tabId?: number, windowId?: number, sendResponse?: (
     const targetOptions: any = tabId ? { tabId } : (windowId ? { windowId } : {});
     chrome.sidePanel.open(targetOptions)
       .then(() => {
-        isSidePanelOpen = true;
-        chrome.storage.local.set({ anvil_sidepanel_open: true });
+        setSidePanelOpenFlag(true);
         console.log('[Anvil Background] Successfully opened Chrome sidePanel');
         if (sendResponse) sendResponse({ success: true, method: 'sidePanel', state: 'opened' });
       })
@@ -155,8 +177,7 @@ function openSidePanelHelper(tabId?: number, windowId?: number, sendResponse?: (
         if (windowId && targetOptions.tabId) {
           chrome.sidePanel.open({ windowId })
             .then(() => {
-              isSidePanelOpen = true;
-              chrome.storage.local.set({ anvil_sidepanel_open: true });
+              setSidePanelOpenFlag(true);
               console.log('[Anvil Background] Successfully opened Chrome sidePanel with windowId');
               if (sendResponse) sendResponse({ success: true, method: 'sidePanelWindow', state: 'opened' });
             })
@@ -176,8 +197,7 @@ function openSidePanelHelper(tabId?: number, windowId?: number, sendResponse?: (
 
 function closeSidePanelHelper(sendResponse?: (res: any) => void) {
   console.log('[Anvil Background] closeSidePanelHelper called');
-  isSidePanelOpen = false;
-  chrome.storage.local.set({ anvil_sidepanel_open: false });
+  setSidePanelOpenFlag(false);
   // Send message to SidePanelShell so it invokes window.close()
   chrome.runtime.sendMessage({ type: 'CLOSE_SIDE_PANEL' }).catch(() => {});
   // Also try chrome.sidePanel.close if supported (Chrome 127+)
@@ -232,14 +252,17 @@ async function broadcastModeToAllTabs(mode: 'reading' | 'interview' | 'exam', re
 }
 
 async function activateMode(tabId: number | undefined, mode: 'reading' | 'interview' | 'exam') {
-  const current = await chrome.storage.local.get(['anvil_reading_focus']);
+  const current = await chrome.storage.local.get(['anvil_reading_focus', 'anvil_active_mode']);
   const readingFocus = current.anvil_reading_focus !== undefined ? Boolean(current.anvil_reading_focus) : true;
 
-  const defaultSubView = mode === 'reading' ? 'summary' : mode === 'interview' ? 'rounds' : 'pyqs';
+  const existingActive = current.anvil_active_mode as { mode?: string; subView?: string } | undefined;
+  const fallbackSubView = mode === 'reading' ? 'summary' : mode === 'interview' ? 'questions' : 'syllabus';
+  const preservedSubView =
+    existingActive?.mode === mode && existingActive?.subView ? existingActive.subView : fallbackSubView;
 
   await chrome.storage.local.set({
     anvil_mode: mode,
-    anvil_active_mode: { mode, subView: defaultSubView },
+    anvil_active_mode: { mode, subView: preservedSubView },
     anvil_reading_mode: true,
     anvil_reading_hover: mode === 'reading' && readingFocus,
   });
@@ -329,12 +352,13 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
       chrome.storage.local.set(payload);
       chrome.runtime.sendMessage({ type: 'NAVIGATE_MODE', mode: message.mode, subView: message.subView }).catch(() => {});
     }
-    console.log('[Anvil Background] Received TOGGLE_SIDE_PANEL, isSidePanelOpen:', isSidePanelOpen);
-    if (isSidePanelOpen && !message.subView) {
-      closeSidePanelHelper(sendResponse);
-    } else {
-      openSidePanelHelper(tabId, windowId, sendResponse);
-    }
+    getDurableSidePanelOpenState().then((openNow) => {
+      if (openNow && !message.subView) {
+        closeSidePanelHelper(sendResponse);
+      } else {
+        openSidePanelHelper(tabId, windowId, sendResponse);
+      }
+    });
     return true;
   }
 
@@ -382,6 +406,14 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
       return true;
     }
 
+    const readingSubView = resolveReadingToolbarActionTarget(message.action);
+    chrome.storage.local.set({
+      anvil_mode: 'reading',
+      anvil_active_mode: { mode: 'reading', subView: readingSubView },
+    });
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.set) {
+      chrome.storage.session.set({ anvil_pending_reading_toolbar: message }).catch(() => {});
+    }
     if (tabId && chrome.sidePanel && chrome.sidePanel.open) {
       chrome.sidePanel.open({ tabId }).then(() => {
         setTimeout(() => {
@@ -414,7 +446,12 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
           return;
         }
 
+        const readingSubView = 'summary';
         if (tabId && chrome.sidePanel && chrome.sidePanel.open) {
+          chrome.storage.local.set({
+            anvil_mode: 'reading',
+            anvil_active_mode: { mode: 'reading', subView: readingSubView },
+          });
           chrome.sidePanel.open({ tabId }).then(() => {
             setTimeout(() => {
               chrome.runtime.sendMessage({

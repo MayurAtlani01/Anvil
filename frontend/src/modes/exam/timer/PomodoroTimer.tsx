@@ -16,6 +16,7 @@ import { extractStudyFocusTitle } from '../utils/contentExtractors';
 import { suggestSyllabusMatch } from '../utils/syllabusMatcher';
 import { SyllabusSuggestionBanner } from '../components/SyllabusSuggestionBanner';
 import { formatTimeAgo } from '@/utils/cn';
+import { buildLocalDateKey } from '@/utils/sprint4Helpers';
 
 interface PomodoroTimerProps {
   prefillCapture?: {
@@ -153,8 +154,12 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
   const availableChapters = selectedSubject?.chapters || [];
 
   const todayStats = useMemo(() => {
-    const todayPrefix = new Date().toISOString().slice(0, 10);
-    const todayList = pomodoroSessions.filter((s) => s.endedAt.startsWith(todayPrefix));
+    const todayPrefix = buildLocalDateKey(new Date());
+    const todayList = pomodoroSessions.filter((s) => {
+      if (!s.endedAt) return false;
+      const parsed = new Date(s.endedAt);
+      return !Number.isNaN(parsed.getTime()) && buildLocalDateKey(parsed) === todayPrefix;
+    });
     const totalSeconds = todayList.reduce((acc, s) => acc + s.actualSeconds, 0);
     return {
       count: todayList.length,

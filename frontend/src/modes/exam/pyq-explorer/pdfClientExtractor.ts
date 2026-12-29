@@ -154,22 +154,23 @@ function indexObjects(rawLatin1: string): Map<number, string> {
   return map;
 }
 
+import { traversePdfPageObjectIds } from '@/utils/sprint4Helpers';
+
 async function decodeStreamBody(
   objBody: string,
   rawBytes: Uint8Array,
   objStartLatin1Index: number
 ): Promise<string> {
-  const streamIdx = objBody.indexOf('stream');
-  const endStreamIdx = objBody.lastIndexOf('endstream');
-  if (streamIdx === -1 || endStreamIdx === -1 || endStreamIdx <= streamIdx) return objBody;
+  const streamMatch = objBody.match(/\bstream(?:\r\n|\n|\r)/);
+  const endMatch = objBody.match(/(?:\r\n|\n|\r)?endstream\b/);
+  const streamIdx = streamMatch?.index ?? -1;
+  const endStreamIdx = endMatch?.index ?? -1;
+  if (!streamMatch || streamIdx === -1 || endStreamIdx === -1 || endStreamIdx <= streamIdx) {
+    return objBody;
+  }
 
-  let dataStart = objStartLatin1Index + streamIdx + 'stream'.length;
-  if (rawBytes[dataStart] === 13 && rawBytes[dataStart + 1] === 10) dataStart += 2;
-  else if (rawBytes[dataStart] === 10 || rawBytes[dataStart] === 13) dataStart += 1;
-
-  let dataEnd = objStartLatin1Index + endStreamIdx;
-  if (rawBytes[dataEnd - 1] === 10) dataEnd--;
-  if (rawBytes[dataEnd - 1] === 13) dataEnd--;
+  const dataStart = objStartLatin1Index + streamIdx + streamMatch[0].length;
+  const dataEnd = objStartLatin1Index + endStreamIdx;
   if (dataEnd <= dataStart) return '';
 
   const slice = rawBytes.subarray(dataStart, dataEnd);
@@ -228,11 +229,19 @@ export async function extractPdfPagesInBrowser(
     }
   }
 
-  // Locate /Type /Page objects preserving document order
+  // Traverse /Catalog -> /Pages -> /Kids in document order, falling back to scan order
+  const orderedIds = traversePdfPageObjectIds(objects);
   const pageEntries: Array<{ objNum: number; body: string }> = [];
-  for (const [objNum, body] of objects.entries()) {
-    if (/\/Type\s*\/Page\b(?!s)/i.test(body)) {
-      pageEntries.push({ objNum, body });
+  if (orderedIds.length > 0) {
+    for (const objNum of orderedIds) {
+      const body = objects.get(objNum);
+      if (body) pageEntries.push({ objNum, body });
+    }
+  } else {
+    for (const [objNum, body] of objects.entries()) {
+      if (/\/Type\s*\/Page\b(?!s)/i.test(body)) {
+        pageEntries.push({ objNum, body });
+      }
     }
   }
 

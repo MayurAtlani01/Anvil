@@ -86,12 +86,19 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
         answerText
       );
 
-      // Record activity in progress
+      const latestAnswer = updatedSession.answers.find((a) => a.questionId === currentQuestion.id);
+      const evaluatedScore =
+        typeof latestAnswer?.feedback?.score === 'number'
+          ? latestAnswer.feedback.score
+          : undefined;
       await progressService.recordActivity({
         mode: 'interview',
         activityType: 'interview_question_answered',
-        score: 100,
-        metadata: { questionTitle: currentQuestion.title },
+        score: evaluatedScore,
+        metadata: {
+          sessionId: `${activeSession.id}:${currentQuestion.id}`,
+          questionTitle: currentQuestion.title,
+        },
       });
 
       set({ activeSession: updatedSession, isEvaluatingAnswer: false });
@@ -111,8 +118,14 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
     await progressService.recordActivity({
       mode: 'interview',
       activityType: 'interview_session_completed',
-      score: 100,
-      metadata: { roundTitle: finished.roundTitle },
+      score:
+        typeof finished.overallFeedback?.totalScore === 'number'
+          ? finished.overallFeedback.totalScore
+          : undefined,
+      metadata: {
+        sessionId: finished.id,
+        roundTitle: finished.roundTitle,
+      },
     });
 
     set({ activeSession: finished, history });

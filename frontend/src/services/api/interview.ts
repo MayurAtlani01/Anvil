@@ -9,6 +9,7 @@ export interface InterviewService {
   finishSession(sessionId: string): Promise<InterviewSession>;
   getSession(sessionId: string): Promise<InterviewSession | null>;
   getSessionHistory(): Promise<InterviewSession[]>;
+  uploadResumeFile(file: File, targetRole?: string): Promise<ResumeAnalysis>;
   analyzeResume(fileName: string, fileContent: string): Promise<ResumeAnalysis>;
   getLastResumeAnalysis(): Promise<ResumeAnalysis | null>;
 }

@@ -99,6 +99,10 @@ metrics = _MetricsStore()
 logger = logging.getLogger("anvil.http")
 
 
+class _PayloadTooLargeError(Exception):
+    """Internal signal raised immediately when streamed request bytes exceed MAX_REQUEST_BODY_BYTES."""
+
+
 class RequestHardeningMiddleware(BaseHTTPMiddleware):
     """Correlates request IDs, enforces size cap, adds security headers, and records telemetry."""
 
@@ -117,8 +121,31 @@ class RequestHardeningMiddleware(BaseHTTPMiddleware):
                 headers={"X-Request-ID": req_id},
             )
 
+        orig_receive = request._receive
+        bytes_seen = 0
+
+        async def _limited_receive():
+            nonlocal bytes_seen
+            message = await orig_receive()
+            if message.get("type") == "http.request":
+                chunk = message.get("body") or b""
+                bytes_seen += len(chunk)
+                if bytes_seen > settings.MAX_REQUEST_BODY_BYTES:
+                    raise _PayloadTooLargeError()
+            return message
+
+        request._receive = _limited_receive
+
         try:
             response = await call_next(request)
+        except _PayloadTooLargeError:
+            request_id_ctx.reset(token)
+            return Response(
+                content=json.dumps({"detail": "Request payload exceeds maximum allowed size."}),
+                status_code=413,
+                media_type="application/json",
+                headers={"X-Request-ID": req_id},
+            )
         except Exception:
             metrics.inc("http_requests_total")
             metrics.inc("http_errors_5xx_total")

@@ -49,6 +49,10 @@ export async function listPyqReportMeta(): Promise<PyqPatternReportMeta[]> {
   );
 }
 
+import { createSerializedWriteQueue } from '@/utils/pyqReviewQueue';
+
+const pyqWriteQueue = createSerializedWriteQueue();
+
 export async function savePyqPatternReport(report: PyqPatternReport): Promise<PyqPatternReport> {
   // Never store raw PDF binaries inside persistent storage
   const cleanReport: PyqPatternReport = {
@@ -62,31 +66,33 @@ export async function savePyqPatternReport(report: PyqPatternReport): Promise<Py
 
   memoryReports.set(cleanReport.id, cleanReport);
 
-  const db = await openIdb();
-  if (db) {
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(cleanReport);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
-    db.close();
-  } else {
-    await storage.set(`anvil_exam_pyq_report_${cleanReport.id}`, cleanReport);
-  }
+  return pyqWriteQueue.enqueue(async () => {
+    const db = await openIdb();
+    if (db) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.objectStore(STORE_NAME).put(cleanReport);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+      db.close();
+    } else {
+      await storage.set(`anvil_exam_pyq_report_${cleanReport.id}`, cleanReport);
+    }
 
-  const existingMeta = await listPyqReportMeta();
-  const nextMeta = [toMeta(cleanReport), ...existingMeta.filter((m) => m.id !== cleanReport.id)].slice(
-    0,
-    25
-  );
-  await storage.set(META_KEY, nextMeta);
+    const existingMeta = await listPyqReportMeta();
+    const nextMeta = [toMeta(cleanReport), ...existingMeta.filter((m) => m.id !== cleanReport.id)].slice(
+      0,
+      25
+    );
+    await storage.set(META_KEY, nextMeta);
 
-  return cleanReport;
+    return cleanReport;
+  });
 }
 
 export async function getPyqPatternReport(id: string): Promise<PyqPatternReport | null> {

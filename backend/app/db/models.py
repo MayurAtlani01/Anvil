@@ -640,7 +640,7 @@ class EvaluationAuditLog(Base):
     )
 
     id = Column(String(64), primary_key=True, default=lambda: generate_id("evaud_"))
-    evaluation_id = Column(String(64), ForeignKey("studio_evaluation_results.id", ondelete="CASCADE"), nullable=False, index=True)
+    evaluation_id = Column(String(64), ForeignKey("studio_evaluation_results.id", ondelete="SET NULL"), nullable=True, index=True)
     attempt_id = Column(String(64), ForeignKey("studio_exam_attempts.id", ondelete="CASCADE"), nullable=False, index=True)
     actor_user_id = Column(String(64), ForeignKey("studio_users.id", ondelete="SET NULL"), nullable=True, index=True)
     actor_role = Column(String(32), nullable=False, default="system")
