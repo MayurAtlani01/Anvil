@@ -10,6 +10,7 @@ import zipfile
 import zlib
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from pypdf import PdfReader
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -91,7 +92,7 @@ def _owned_question(db: Session, id: str, current_user: User) -> Question:
 
 
 @asynccontextmanager
-async def _counted_ai_call(db: Session, user: User, operation: str):
+async def counted_ai_call(db: Session, user: User, operation: str):
     """Counts one AI call against the user's daily limit. A failed call is given back."""
     ledger = reserve_ai_quota(
         db=db,
@@ -198,7 +199,7 @@ async def generate_questions_from_input(
     """Generate structured technical interview questions from screen capture image or document text.
     Zero mock data: returns clean HTTP 503 if AI is not configured.
     """
-    async with _counted_ai_call(db, current_user, "interview_questions"):
+    async with counted_ai_call(db, current_user, "interview_questions"):
         raw_questions = await ai_service.generate_interview_questions(
             content=body.content,
             image_base64=body.imageBase64,
@@ -449,15 +450,16 @@ async def start_interview_session(
         if body.difficulty and body.difficulty.lower() != "all":
             q_query = q_query.filter(Question.difficulty == body.difficulty)
 
-        questions = q_query.limit(5).all()
+        questions = q_query.order_by(func.random()).limit(5).all()
 
     # 3. If no questions exist, do NOT inject fake/mock questions
     if not questions:
-        # If user passed context and AI is configured, generate real questions from context
-        if body.context and settings.AI_API_KEY:
-            async with _counted_ai_call(db, current_user, "interview_questions"):
+        # The AI writes them, from the given context or for the round in general
+        if settings.AI_API_KEY.strip():
+            async with counted_ai_call(db, current_user, "interview_questions"):
                 raw = await ai_service.generate_interview_questions(
-                    content=body.context,
+                    content=body.context
+                    or f"Commonly asked {category.replace('_', ' ')} interview questions for software engineering students.",
                     category=category,
                     difficulty=body.difficulty or "medium",
                     count=3,
@@ -572,7 +574,7 @@ async def submit_session_answer(
     feedback = None
     if settings.AI_API_KEY and settings.AI_API_KEY.strip():
         try:
-            async with _counted_ai_call(db, current_user, "interview_evaluate"):
+            async with counted_ai_call(db, current_user, "interview_evaluate"):
                 eval_res = await ai_service.evaluate_answer(
                     question_title=q_title,
                     question_prompt=q_prompt,
@@ -615,6 +617,12 @@ def to_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt
 
 
+def _first_points(answers: List[Dict[str, Any]], field: str) -> List[str]:
+    """The main point of each answer's feedback, without repeats."""
+    points = ((a.get("feedback") or {}).get(field) or [] for a in answers)
+    return list(dict.fromkeys(p[0] for p in points if p))[:4]
+
+
 @router.post("/sessions/{id}/finish", response_model=InterviewSessionResponse)
 def finish_interview_session(
     id: str,
@@ -644,8 +652,8 @@ def finish_interview_session(
         overall_feedback = {
             "totalScore": total_score,
             "summary": f"Completed {session.round_title} session with overall readiness score of {total_score}%.",
-            "strengths": ["Structured problem approach", "Core algorithmic communication"],
-            "focusAreas": ["Consider operational tradeoffs and edge cases"],
+            "strengths": _first_points(answers, "strengths"),
+            "focusAreas": _first_points(answers, "improvements"),
             "recommendation": "Ready for onsite evaluation." if total_score >= 80 else "Recommend targeted practice.",
         }
     else:
@@ -720,7 +728,7 @@ async def analyze_resume_text(
             detail="AI Service is not configured. Please set AI_API_KEY in the backend environment to enable real resume analysis.",
         )
 
-    async with _counted_ai_call(db, current_user, "resume"):
+    async with counted_ai_call(db, current_user, "resume"):
         parsed = await ai_service.analyze_resume(
             file_name=body.fileName,
             resume_text=body.fileContent,

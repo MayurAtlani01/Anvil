@@ -83,6 +83,12 @@ class TokenExchangeRequest(BaseModel):
     redirect_uri: str
 
 
+class OAuthCallbackRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=2048)
+    state: str = Field(..., min_length=1, max_length=256)
+    device_info: Optional[str] = None
+
+
 class SessionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

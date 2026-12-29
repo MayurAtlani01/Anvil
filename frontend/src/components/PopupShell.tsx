@@ -4,6 +4,7 @@ import { useModeStore } from '@/store/useModeStore';
 import { Button, IconButton, Switch } from '@/panel/ui';
 import { sendRuntimeMessage, sendActiveTabMessage } from '@/messaging/helpers';
 import { hideRailEverywhere, isRailHidden, loadVisibility, showRail, siteOf } from '@/utils/sideRail';
+import { ensurePageButton } from '@/utils/pageButton';
 import logoImg from '@/assets/logo.png';
 
 type AppMode = 'reading' | 'exam' | 'interview';
@@ -41,10 +42,13 @@ async function getActiveWebTab(): Promise<chrome.tabs.Tab | null> {
 const SideButtonSwitch: React.FC = () => {
   const [site, setSite] = useState<string | null>(null);
   const [shown, setShown] = useState<boolean | null>(null);
+  const [available, setAvailable] = useState(true);
 
   useEffect(() => {
     (async () => {
-      const currentSite = siteOf((await getActiveWebTab())?.url);
+      const tab = await getActiveWebTab();
+      const currentSite = siteOf(tab?.url);
+      setAvailable(await ensurePageButton(tab));
       setSite(currentSite);
       setShown(!isRailHidden(await loadVisibility(), currentSite));
     })();
@@ -60,6 +64,9 @@ const SideButtonSwitch: React.FC = () => {
   };
 
   if (shown === null) return <div className="h-11" />;
+  if (!available) {
+    return <p className="h-11 flex items-center text-sm text-soft">No side button on this page.</p>;
+  }
   return <Switch on={shown} label="Side button" onChange={() => void handleToggle()} />;
 };
 

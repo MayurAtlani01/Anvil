@@ -5,6 +5,7 @@ import { ThreeModes } from './components/ThreeModes';
 import { HowItWorks } from './components/HowItWorks';
 import { FinalCTA } from './components/FinalCTA';
 import { Footer } from './components/Footer';
+import { PrivacyPage } from './components/PrivacyPage';
 import { GetAnvilModal } from './components/GetAnvilModal';
 import { SparkCanvas } from './home/SparkCanvas';
 import './home/home.css';
@@ -13,6 +14,7 @@ import { RegisterPage } from './features/auth/pages/RegisterPage';
 import { ForgotPasswordPage } from './features/auth/pages/ForgotPasswordPage';
 import { ResetPasswordPage } from './features/auth/pages/ResetPasswordPage';
 import { VerifyEmailPage } from './features/auth/pages/VerifyEmailPage';
+import { OAuthCallbackPage } from './features/auth/pages/OAuthCallbackPage';
 import { AccountPage } from './features/auth/pages/AccountPage';
 
 // Loaded only when opened, so the home page stays light.
@@ -64,6 +66,15 @@ export const App: React.FC = () => {
 
   if (normalizedPath === '/verify-email') {
     return <VerifyEmailPage onNavigate={navigate} />;
+  }
+
+  const oauthReturn = /^\/oauth\/(google|github)\/callback$/.exec(normalizedPath);
+  if (oauthReturn) {
+    return <OAuthCallbackPage provider={oauthReturn[1] as 'google' | 'github'} onNavigate={navigate} />;
+  }
+
+  if (normalizedPath === '/privacy') {
+    return <PrivacyPage onNavigate={navigate} />;
   }
 
   if (normalizedPath === '/account') {

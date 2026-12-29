@@ -284,6 +284,36 @@ export function takeTokenFromUrl(): string {
   return token;
 }
 
-export async function getOAuthUrl(provider: 'google' | 'github'): Promise<{ url: string; state: string }> {
-  return apiRequest<{ url: string; state: string }>(`/api/auth/oauth/${provider}/url`);
+export type OAuthProvider = 'google' | 'github';
+
+const OAUTH_RETURN_KEY = 'anvil-oauth-return';
+
+/** Leave for Google or GitHub. The request of the extension or the Studio is kept in this tab until we are back. */
+export async function startOAuth(provider: OAuthProvider, query: string): Promise<void> {
+  const { url } = await apiRequest<{ url: string }>(`/api/auth/oauth/${provider}/url`);
+  try {
+    sessionStorage.setItem(OAUTH_RETURN_KEY, query);
+  } catch {
+    // Storage is blocked: signing in still works, but ends on the account page.
+  }
+  window.location.href = url;
+}
+
+/** The query saved by startOAuth, removed once read. */
+export function takeOAuthQuery(): string {
+  try {
+    const query = sessionStorage.getItem(OAUTH_RETURN_KEY) || '';
+    sessionStorage.removeItem(OAUTH_RETURN_KEY);
+    return query;
+  } catch {
+    return '';
+  }
+}
+
+export async function finishOAuth(provider: OAuthProvider, code: string, state: string): Promise<void> {
+  await apiRequest(`/api/auth/oauth/${provider}/callback`, {
+    method: 'POST',
+    body: JSON.stringify({ code, state, device_info: navigator.userAgent.slice(0, 120) }),
+  });
+  rememberSignedIn(true);
 }

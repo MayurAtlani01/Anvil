@@ -12,7 +12,7 @@ import {
   getCurrentUser,
   loginUser,
   wasSignedIn,
-  getOAuthUrl,
+  startOAuth,
 } from '../services/authService';
 import { afterLoginPath, authQuery, returnToExtension } from '../services/extensionBridge';
 
@@ -96,11 +96,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
   };
 
   const handleSocialClick = async (provider: 'google' | 'github') => {
+    setNotice(null);
     try {
-      const { url } = await getOAuthUrl(provider);
-      window.location.href = url;
+      await startOAuth(provider, sourceSuffix);
     } catch (err: any) {
-      setNotice(err?.message || `${provider} OAuth is not configured.`);
+      setNotice(err?.message || 'Could not start the sign-in. Please try again.');
     }
   };
 
