@@ -204,7 +204,7 @@ def register_user(
     db.commit()
     db.refresh(user)
 
-    background.add_task(email_service.send_verification_email, user.email, raw_verify)
+    email_service.dispatch(background, email_service.send_verification_email, user.email, raw_verify)
     return user
 
 
@@ -423,7 +423,7 @@ def resend_verification(
     if user and user.is_active and not user.email_verified:
         raw_verify = _issue_verification_token(db, user)
         db.commit()
-        background.add_task(email_service.send_verification_email, user.email, raw_verify)
+        email_service.dispatch(background, email_service.send_verification_email, user.email, raw_verify)
     return {"message": "If an unverified account exists for that email, verification instructions have been sent."}
 
 
@@ -447,7 +447,7 @@ def forgot_password(
         )
         db.add(prt)
         db.commit()
-        background.add_task(email_service.send_password_reset_email, user.email, raw_reset)
+        email_service.dispatch(background, email_service.send_password_reset_email, user.email, raw_reset)
     return {"message": "If an account exists for that email, password reset instructions have been sent."}
 
 

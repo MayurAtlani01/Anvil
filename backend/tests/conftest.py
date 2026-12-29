@@ -118,7 +118,7 @@ def client(anon_client):
 def outbox(monkeypatch):
     """Captured outgoing mail as (recipient, subject, body)."""
     sent = []
-    monkeypatch.setattr(email_service, "send_email", lambda to, subject, body: sent.append((to, subject, body)))
+    monkeypatch.setattr(email_service, "send_email", lambda to, subject, body, html="": sent.append((to, subject, body)))
     return sent
 
 

@@ -196,6 +196,9 @@ class Settings(BaseSettings):
         self.RATE_LIMIT_BACKEND = self.RATE_LIMIT_BACKEND.strip().lower() or (
             "redis" if self.REDIS_URL.strip() else "memory"
         )
+        if self.SMTP_HOST.strip().lower() == "smtp.gmail.com":
+            # Google shows app passwords in groups of four; the spaces are not part of them.
+            self.SMTP_PASSWORD = "".join(self.SMTP_PASSWORD.split())
         self.CLOUDINARY_FOLDER = self.CLOUDINARY_FOLDER.strip(" /") or f"anvil-{self.ENVIRONMENT.strip().lower()}"
         if self.is_production:
             if len(self.SECRET_KEY) < 32:

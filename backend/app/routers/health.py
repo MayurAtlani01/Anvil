@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.core.observability import metrics
 from app.db.database import get_db
 from app.db.schema_state import get_schema_state
+from app.services.email_service import email_status
 from app.services.rate_limiter import get_rate_limiter
 
 router = APIRouter(tags=["Health"])
@@ -73,6 +74,8 @@ async def health_ready(db: Session = Depends(get_db)):
         except Exception:
             checks["storage"] = "error"
             ready = False
+
+    checks["email"] = email_status()  # Informational: the app works without it.
 
     payload = {"status": "ready" if ready else "degraded", "checks": checks}
     if not ready:

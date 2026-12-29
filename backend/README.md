@@ -141,11 +141,11 @@ The test suite validates:
 | `FRONTEND_URL`, `CORS_ORIGINS` | The website's address |
 | `EXTENSION_IDS` | The ID of the extension that may sign in |
 | `AI_API_KEY`, `AI_PROVIDER`, `AI_MODEL` | The AI provider |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | For verification and password reset emails |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | For verification and password reset emails. Gmail: `smtp.gmail.com`, `587`, the address, an app password, `ANVIL <address>` |
 | `VITE_API_BASE_URL` | `/` |
 | `VITE_ANVIL_EXTENSION_ID` | Same as `EXTENSION_IDS` |
 
-5. Deploy, then open `/health/ready`: every check must be `ok`, and storage `cloudinary`.
+5. Deploy, then open `/health/ready`: every check must be `ok`, storage `cloudinary` and email `configured`.
 6. Build the extension (`npm run build` in `frontend/`); it uses the live site.
 
 ---
