@@ -37,7 +37,9 @@ export interface ActiveSession {
 }
 
 // Empty in development: requests go to the Vite proxy on this same origin (see vite.config.ts).
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+// "/" when the backend is deployed on the website's own address.
+const API_SETTING = (import.meta.env.VITE_API_BASE_URL || '').trim();
+const API_BASE = API_SETTING.replace(/\/+$/, '');
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -92,7 +94,7 @@ export function getAuthSource(): 'extension' | 'web' {
 }
 
 async function send(path: string, options: RequestInit): Promise<Response> {
-  if (import.meta.env.PROD && !API_BASE) {
+  if (import.meta.env.PROD && !API_SETTING) {
     throw new ApiError('ANVIL ID is not available on this site yet.', 0);
   }
   const headers = new Headers(options.headers);

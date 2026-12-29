@@ -27,7 +27,7 @@ from app.services.idempotency_service import (
     complete_idempotent_operation,
     fail_idempotent_operation,
 )
-from app.services.rate_limiter import rate_limit
+from app.services.rate_limiter import extract_client_ip, rate_limit
 
 router = APIRouter(prefix="/api", tags=["AI Integration"])
 
@@ -49,7 +49,7 @@ async def _run_guarded_ai_route(
     """Enforce configuration, idempotency, quota reservation, and accurate token reconciliation."""
     ai_service._ensure_configured()
 
-    client_ip = hash_client_ip(request.client.host if request and request.client else "unknown")
+    client_ip = hash_client_ip(extract_client_ip(request) if request else "unknown")
     scope_key = f"{user_id or client_ip}:{idemp_op}"
     idemp = begin_idempotent_operation(
         db=db,

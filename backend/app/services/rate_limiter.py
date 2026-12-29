@@ -336,6 +336,11 @@ def _ip_in_trusted_proxies(peer_ip: str, trusted_proxies: List[str]) -> bool:
 
 def extract_client_ip(request: Request, trusted_proxies: Optional[List[str]] = None) -> str:
     """Resolve client IP from X-Forwarded-For ONLY when peer is an explicitly configured proxy."""
+    if settings.VERCEL == "1":
+        # Vercel overwrites this header on every request, so a client cannot choose its value.
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip
     peer = request.client.host if request.client else "unknown"
     proxies = trusted_proxies if trusted_proxies is not None else list(settings.RATE_LIMIT_TRUSTED_PROXIES or [])
     if not _ip_in_trusted_proxies(peer, proxies):

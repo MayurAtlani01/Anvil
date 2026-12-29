@@ -76,8 +76,10 @@ class Settings(BaseSettings):
     # Redis & Rate Limiting
     REDIS_URL: str = ""
     RATE_LIMIT_ENABLED: bool = True
-    RATE_LIMIT_BACKEND: str = "memory"  # memory (dev/test only) | redis (required in production)
+    # memory (dev/test only) | redis (required in production). Empty: redis when REDIS_URL is set.
+    RATE_LIMIT_BACKEND: str = ""
     RATE_LIMIT_TRUSTED_PROXIES: Union[str, List[str]] = []
+    VERCEL: str = ""  # Set to "1" by Vercel itself, which also sets the client address headers
     RATE_LIMIT_READ_PER_MIN: int = 120
     RATE_LIMIT_AI_PER_MIN: int = 15
     RATE_LIMIT_UPLOAD_PER_MIN: int = 20
@@ -189,6 +191,9 @@ class Settings(BaseSettings):
             # Never echo the value: it contains the API secret.
             raise ValueError("CLOUDINARY_URL must look like cloudinary://<api key>:<api secret>@<cloud name>, or set "
                 "CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET.")
+        self.RATE_LIMIT_BACKEND = self.RATE_LIMIT_BACKEND.strip().lower() or (
+            "redis" if self.REDIS_URL.strip() else "memory"
+        )
         self.CLOUDINARY_FOLDER = self.CLOUDINARY_FOLDER.strip(" /") or f"anvil-{self.ENVIRONMENT.strip().lower()}"
         if self.is_production:
             if len(self.SECRET_KEY) < 32:
@@ -210,6 +215,8 @@ def validate_production_settings() -> None:
         return
     if settings.DEBUG:
         raise RuntimeError("DEBUG=True is forbidden when ENVIRONMENT is production/staging.")
+    if settings.VERCEL == "1" and settings.STORAGE_BACKEND == "local":
+        raise RuntimeError("Vercel keeps no files: set the CLOUDINARY_* variables.")
     if settings.RATE_LIMIT_ENABLED and settings.RATE_LIMIT_BACKEND.lower() != "redis":
         raise RuntimeError("RATE_LIMIT_BACKEND must be 'redis' in production.")
     if settings.RATE_LIMIT_ENABLED and not settings.REDIS_URL.strip():

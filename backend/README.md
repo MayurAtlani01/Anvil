@@ -122,6 +122,34 @@ The test suite validates:
 
 ---
 
+## Deploying to Vercel
+
+`vercel.json` in the repository root deploys the website and this backend as one project on one address
+(`/api/*` goes to the backend), so the session cookies stay first-party.
+
+1. Run the migrations on a Neon branch first, then on production: `python -m alembic upgrade head`.
+2. In the Vercel project set **Root Directory** to the repository root and **Framework Preset** to *Services*.
+3. Connect a Redis database (Storage > Upstash for Redis). It must add `REDIS_URL`.
+4. Add these environment variables:
+
+| Name | Value |
+| --- | --- |
+| `ENVIRONMENT` / `DEBUG` | `production` / `False` |
+| `DATABASE_URL` | Neon's pooled connection string |
+| `SECRET_KEY` | At least 32 random characters, different from development |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | From the Cloudinary dashboard |
+| `FRONTEND_URL`, `CORS_ORIGINS` | The website's address |
+| `EXTENSION_IDS` | The ID of the extension that may sign in |
+| `AI_API_KEY`, `AI_PROVIDER`, `AI_MODEL` | The AI provider |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | For verification and password reset emails |
+| `VITE_API_BASE_URL` | `/` |
+| `VITE_ANVIL_EXTENSION_ID` | Same as `EXTENSION_IDS` |
+
+5. Deploy, then open `/health/ready`: every check must be `ok`, and storage `cloudinary`.
+6. Build the extension with `VITE_API_BASE_URL=<website address>`.
+
+---
+
 ## 🔌 Connecting to the Anvil Chrome Extension
 
 1. Start this server on `http://127.0.0.1:8000`, and the website with `npm run dev` in `anvil-website/`

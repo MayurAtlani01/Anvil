@@ -46,16 +46,18 @@ os.environ.update(
     CLOUDINARY_API_KEY="",
     CLOUDINARY_API_SECRET="",
     STORAGE_BACKEND="local",
+    REDIS_URL="",
+    VERCEL="",
 )
 
 from alembic import command  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.core import rate_limit  # noqa: E402
 from app.db.database import SessionLocal, engine, normalize_database_url  # noqa: E402
 from app.db.schema_state import alembic_config  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import email_service  # noqa: E402
+from app.services.rate_limiter import _memory_limiter  # noqa: E402
 
 PASSWORD = "SecurePassword123"
 
@@ -86,7 +88,7 @@ def database():
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limits():
-    rate_limit._REQUEST_BUCKETS.clear()
+    _memory_limiter.clear()
 
 
 @pytest.fixture(autouse=True)

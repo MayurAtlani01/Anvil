@@ -39,7 +39,7 @@ from app.services.pyq_parser import (
     extract_pdf_pages_pypdf,
     parse_questions_from_pages,
 )
-from app.services.rate_limiter import rate_limit
+from app.services.rate_limiter import extract_client_ip, rate_limit
 from app.services.upload_service import read_transient_upload
 
 router = APIRouter(prefix="/api/exam", tags=["Exam Mode"])
@@ -453,7 +453,7 @@ async def generate_exam_revision_note(
     """Statelessly generate structured Exam Mode revision notes from selected text.
     Returns HTTP 503 if AI provider is not configured. Never persists user content.
     """
-    client_ip = hash_client_ip(request.client.host if request.client else "unknown")
+    client_ip = hash_client_ip(extract_client_ip(request) if request else "unknown")
     scope_key = f"{user_id or client_ip}:exam_revision_note"
     idemp = begin_idempotent_operation(
         db=db,
@@ -518,7 +518,7 @@ async def generate_exam_quiz(
     """Statelessly generate Exam Mode MCQ quiz questions from selected text.
     Returns HTTP 503 if AI provider is not configured. Never persists user content.
     """
-    client_ip = hash_client_ip(request.client.host if request.client else "unknown")
+    client_ip = hash_client_ip(extract_client_ip(request) if request else "unknown")
     scope_key = f"{user_id or client_ip}:exam_quiz"
     idemp = begin_idempotent_operation(
         db=db,
@@ -652,7 +652,7 @@ async def analyze_pyq_patterns(
     db: Session = Depends(get_db),
 ):
     """Statelessly enrich extracted PYQ questions with topic/type classification & similarity groups."""
-    client_ip = hash_client_ip(request.client.host if request.client else "unknown")
+    client_ip = hash_client_ip(extract_client_ip(request) if request else "unknown")
     scope_key = f"{user_id or client_ip}:pyq_analyze"
     idemp = begin_idempotent_operation(
         db=db,

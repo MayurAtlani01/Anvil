@@ -76,7 +76,7 @@ from app.services.idempotency_service import (
     fail_idempotent_operation,
 )
 from app.services.job_service import create_background_job, execute_background_job, push_job_to_redis_queue
-from app.services.rate_limiter import rate_limit
+from app.services.rate_limiter import extract_client_ip, rate_limit
 from app.services.upload_service import UploadTicket, create_ticket, read_upload
 
 router = APIRouter(prefix="/api/studio", tags=["AI Exam Studio (Web)"])
@@ -691,7 +691,7 @@ async def generate_mock_exam(
             focus_topics=body.focusTopics,
         )
 
-        client_ip = hash_client_ip(request.client.host if request and request.client else "unknown")
+        client_ip = hash_client_ip(extract_client_ip(request) if request else "unknown")
         ledger = reserve_ai_quota(
             db=db,
             operation_type="mock_exam",
@@ -1210,7 +1210,7 @@ async def upload_handwritten_answer_sheet(
     _ensure_unused_key(db, direct_key)
     raw_bytes = await read_upload(file, upload_key, auth.workspace_id, "answer_sheets")
 
-    client_ip = hash_client_ip(request.client.host if request and request.client else "unknown")
+    client_ip = hash_client_ip(extract_client_ip(request) if request else "unknown")
     try:
         safe_name = validate_pdf_payload(
             (file.filename if file else upload_name) or "answer_sheet.pdf",
@@ -1657,7 +1657,7 @@ async def evaluate_attempt(
         complete_idempotent_operation(db, idemp.record_id, 200, res_obj.model_dump(mode="json"))
         return res_obj
 
-    client_ip = hash_client_ip(request.client.host if request and request.client else "unknown")
+    client_ip = hash_client_ip(extract_client_ip(request) if request else "unknown")
     try:
         res_obj = await execute_attempt_evaluation(
             db=db,
