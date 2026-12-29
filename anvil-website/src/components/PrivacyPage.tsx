@@ -5,8 +5,7 @@ interface PrivacyPageProps {
   onNavigate: (path: string) => void;
 }
 
-/** Shown as the contact when set. */
-const CONTACT_EMAIL = '';
+const CONTACT_EMAIL = 'anvilorignals@gmail.com';
 
 const SECTIONS: { title: string; points: string[] }[] = [
   {
@@ -97,18 +96,11 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({ onNavigate }) => {
         <section className="mt-12">
           <h2 className="text-2xl font-extrabold tracking-tight">Contact</h2>
           <p className="mt-3 leading-relaxed text-[#C9C9C9]">
-            To delete your account or ask about your data,{' '}
-            {CONTACT_EMAIL ? (
-              <>
-                write to{' '}
-                <a href={`mailto:${CONTACT_EMAIL}`} className="font-bold text-[#FF6B5A] hover:underline">
-                  {CONTACT_EMAIL}
-                </a>
-                .
-              </>
-            ) : (
-              'reply to any email ANVIL has sent you.'
-            )}
+            To delete your account or ask about your data, write to{' '}
+            <a href={`mailto:${CONTACT_EMAIL}`} className="font-bold text-[#FF6B5A] hover:underline">
+              {CONTACT_EMAIL}
+            </a>
+            .
           </p>
         </section>
       </main>
