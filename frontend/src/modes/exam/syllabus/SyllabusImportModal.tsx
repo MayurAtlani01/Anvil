@@ -1,11 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  BookMarked,
-  Check,
-  Plus,
-  Trash2,
-} from 'lucide-react';
+import { X } from 'lucide-react';
+import { Button, Chips, IconButton, fieldClass, labelClass } from '@/panel/ui';
 import { Modal } from '@/components/Modal';
 import { ParsedSyllabusChapterDraft, SyllabusSubject } from '@/types';
 import { parseSyllabusFromText } from '../utils/contentExtractors';
@@ -19,9 +14,6 @@ interface SyllabusImportModalProps {
     title?: string;
   } | null;
   syllabusSubjects: SyllabusSubject[];
-  isDark: boolean;
-  accentColor: string;
-  contrastText: string;
   onClose: () => void;
   onManualCreateSubject: (suggestedName?: string) => void;
   onImport: (input: {
@@ -36,9 +28,6 @@ export const SyllabusImportModal: React.FC<SyllabusImportModalProps> = ({
   isOpen,
   prefillCapture,
   syllabusSubjects,
-  isDark,
-  accentColor,
-  contrastText,
   onClose,
   onManualCreateSubject,
   onImport,
@@ -84,11 +73,8 @@ export const SyllabusImportModal: React.FC<SyllabusImportModalProps> = ({
   }, [isOpen, prefillCapture]);
 
   const existingSubject = useMemo(
-    () =>
-      targetMode === 'existing'
-        ? syllabusSubjects.find((s) => s.id === targetSubjectId) || null
-        : null,
-    [targetMode, syllabusSubjects, targetSubjectId]
+    () => (targetMode === 'existing' ? syllabusSubjects.find((s) => s.id === targetSubjectId) || null : null),
+    [targetMode, syllabusSubjects, targetSubjectId],
   );
 
   const duplicateLookup = useMemo(() => {
@@ -97,18 +83,12 @@ export const SyllabusImportModal: React.FC<SyllabusImportModalProps> = ({
     }
     const map = new Map<string, Set<string>>();
     for (const ch of existingSubject.chapters) {
-      map.set(
-        ch.title.toLowerCase().trim(),
-        new Set(ch.topics.map((t) => t.title.toLowerCase().trim()))
-      );
+      map.set(ch.title.toLowerCase().trim(), new Set(ch.topics.map((t) => t.title.toLowerCase().trim())));
     }
     return map;
   }, [existingSubject]);
 
-  const includedCount = useMemo(
-    () => chapters.filter((c) => c.include && c.title.trim()).length,
-    [chapters]
-  );
+  const includedCount = useMemo(() => chapters.filter((c) => c.include && c.title.trim()).length, [chapters]);
 
   const handleImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,47 +115,30 @@ export const SyllabusImportModal: React.FC<SyllabusImportModalProps> = ({
     }
   };
 
-  const inputClass = `w-full p-2 rounded-md text-xs focus:outline-none border ${
-    isDark
-      ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'
-      : 'bg-[#FFFFFF] border-[#D1D5DB] text-[#111827] placeholder:text-[#9CA3AF]'
-  }`;
-
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Import Syllabus Structure"
-      description="Review extracted chapters and topics before importing into your Syllabus Tracker."
+      title="Add this syllabus"
       footer={
         <>
-          <button
-            type="button"
-            onClick={onClose}
-            className={`px-3 py-1.5 text-xs rounded cursor-pointer ${
-              isDark ? 'text-[#A7A9AD] hover:bg-[#17191C]' : 'text-[#6B7280] hover:bg-[#F3F4F6]'
-            }`}
-          >
-            Cancel
-          </button>
-
           {!isRecognizable && (
-            <button
-              type="button"
+            <Button
+              kind="main"
+              className="flex-1"
               onClick={() => {
                 onClose();
                 onManualCreateSubject(newSubjectName.trim() || undefined);
               }}
-              style={{ backgroundColor: accentColor, color: contrastText }}
-              className="px-3.5 py-1.5 text-xs font-bold rounded shadow-subtle flex items-center gap-1 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Create Subject Manually</span>
-            </button>
+              Add Subject Myself
+            </Button>
           )}
 
           {isRecognizable && (
-            <button
+            <Button
+              kind="main"
+              className="flex-1"
               type="submit"
               form="anvil-exam-syllabus-import-form"
               disabled={
@@ -184,93 +147,39 @@ export const SyllabusImportModal: React.FC<SyllabusImportModalProps> = ({
                 (targetMode === 'new' && !newSubjectName.trim()) ||
                 (targetMode === 'existing' && !targetSubjectId)
               }
-              style={{ backgroundColor: accentColor, color: contrastText }}
-              className="px-3.5 py-1.5 text-xs font-bold disabled:opacity-50 rounded shadow-subtle flex items-center gap-1 cursor-pointer"
             >
-              <Check className="w-3.5 h-3.5" />
-              <span>Import {includedCount} Chapter{includedCount === 1 ? '' : 's'}</span>
-            </button>
+              Add {includedCount} {includedCount === 1 ? 'Chapter' : 'Chapters'}
+            </Button>
           )}
         </>
       }
     >
-      <form id="anvil-exam-syllabus-import-form" onSubmit={handleImportSubmit} className="space-y-3 text-xs">
+      <form id="anvil-exam-syllabus-import-form" onSubmit={handleImportSubmit} className="space-y-4">
         {!isRecognizable ? (
-          <div className="p-3 rounded-xl border border-amber-500/35 bg-amber-500/10 space-y-2 text-[11px] text-amber-300">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{unrecognizableReason}</span>
-            </div>
-            <p className={`text-[10px] ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-              Your existing subjects and progress remain untouched.
-            </p>
-          </div>
+          <p className="text-sm leading-relaxed text-soft">{unrecognizableReason}</p>
         ) : (
           <>
             {/* Target Subject Mode */}
-            <div
-              className={`p-2.5 rounded-xl border space-y-2 ${
-                isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                {syllabusSubjects.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setTargetMode('existing')}
-                    style={
-                      targetMode === 'existing'
-                        ? {
-                            backgroundColor: `${accentColor}18`,
-                            borderColor: `${accentColor}45`,
-                            color: accentColor,
-                          }
-                        : undefined
-                    }
-                    className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-bold border cursor-pointer ${
-                      targetMode === 'existing'
-                        ? ''
-                        : isDark
-                        ? 'bg-[#17191C] border-[#292C30] text-[#A7A9AD]'
-                        : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#4B5563]'
-                    }`}
-                  >
-                    Add to Existing Subject
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setTargetMode('new')}
-                  style={
-                    targetMode === 'new'
-                      ? {
-                          backgroundColor: `${accentColor}18`,
-                          borderColor: `${accentColor}45`,
-                          color: accentColor,
-                        }
-                      : undefined
-                  }
-                  className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-bold border cursor-pointer ${
-                    targetMode === 'new'
-                      ? ''
-                      : isDark
-                      ? 'bg-[#17191C] border-[#292C30] text-[#A7A9AD]'
-                      : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#4B5563]'
-                  }`}
-                >
-                  Create New Subject
-                </button>
-              </div>
+            <div className="space-y-3">
+              {syllabusSubjects.length > 0 && (
+                <Chips
+                  label="Where to put it"
+                  options={[
+                    { id: 'existing', label: 'Into my subject' },
+                    { id: 'new', label: 'New subject' },
+                  ]}
+                  value={targetMode}
+                  onChange={setTargetMode}
+                />
+              )}
 
               {targetMode === 'existing' ? (
-                <div>
-                  <label className={`block text-[10px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                    Destination Subject (Existing progress preserved; duplicates skipped)
-                  </label>
+                <label className={labelClass}>
+                  Subject
                   <select
                     value={targetSubjectId}
                     onChange={(e) => setTargetSubjectId(e.target.value)}
-                    className={inputClass}
+                    className={fieldClass}
                   >
                     {syllabusSubjects.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -278,48 +187,42 @@ export const SyllabusImportModal: React.FC<SyllabusImportModalProps> = ({
                       </option>
                     ))}
                   </select>
-                </div>
+                </label>
               ) : (
                 <div className="grid grid-cols-3 gap-2">
                   <div className="col-span-2">
-                    <label className={`block text-[10px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                      New Subject Name *
-                    </label>
+                    <label className={labelClass}>Name</label>
                     <input
                       type="text"
                       value={newSubjectName}
                       onChange={(e) => setNewSubjectName(e.target.value)}
                       placeholder="e.g. Operating Systems"
-                      className={inputClass}
+                      className={fieldClass}
                     />
                   </div>
-                  <div>
-                    <label className={`block text-[10px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                      Code
-                    </label>
+                  <label className={labelClass}>
+                    Code
                     <input
                       type="text"
                       value={newSubjectCode}
                       onChange={(e) => setNewSubjectCode(e.target.value)}
                       placeholder="CS-301"
-                      className={inputClass}
+                      className={fieldClass}
                     />
-                  </div>
+                  </label>
                 </div>
               )}
             </div>
 
             {/* Editable Extracted Chapters & Topics */}
-            <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+            <div className="space-y-2 ">
               {chapters.map((ch, cIdx) => {
                 const existingTopicsSet = duplicateLookup.get(ch.title.toLowerCase().trim());
                 const chapterExists = Boolean(existingTopicsSet);
                 return (
                   <div
                     key={ch.id}
-                    className={`p-2.5 rounded-xl border space-y-2 ${
-                      isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-                    } ${!ch.include ? 'opacity-50' : ''}`}
+                    className={`rounded-xl border border-line p-3 ${!ch.include ? 'opacity-50' : ''}`}
                   >
                     <div className="flex items-center gap-2">
                       <input
@@ -327,47 +230,33 @@ export const SyllabusImportModal: React.FC<SyllabusImportModalProps> = ({
                         checked={ch.include}
                         onChange={() =>
                           setChapters((prev) =>
-                            prev.map((item, i) =>
-                              i === cIdx ? { ...item, include: !item.include } : item
-                            )
+                            prev.map((item, i) => (i === cIdx ? { ...item, include: !item.include } : item)),
                           )
                         }
-                        className="cursor-pointer shrink-0"
+                        className="w-4 h-4 accent-accent shrink-0"
                       />
-                      <BookMarked className="w-3.5 h-3.5 shrink-0" style={{ color: accentColor }} />
                       <input
                         type="text"
                         value={ch.title}
                         onChange={(e) =>
                           setChapters((prev) =>
-                            prev.map((item, i) =>
-                              i === cIdx ? { ...item, title: e.target.value } : item
-                            )
+                            prev.map((item, i) => (i === cIdx ? { ...item, title: e.target.value } : item)),
                           )
                         }
-                        className={`${inputClass} font-semibold`}
+                        className={`${fieldClass} !mt-0 !font-bold`}
                       />
-                      {chapterExists && (
-                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 font-semibold shrink-0">
-                          Merge
-                        </span>
-                      )}
-                      <button
-                        type="button"
+                      {chapterExists && <span className="text-xs text-faint shrink-0">merges</span>}
+                      <IconButton
+                        icon={X}
+                        label="Leave out chapter"
                         onClick={() => setChapters((prev) => prev.filter((_, i) => i !== cIdx))}
-                        className="p-1 text-[#73767C] hover:text-rose-500 cursor-pointer shrink-0"
-                        title="Remove chapter"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      />
                     </div>
 
                     {ch.topics.length > 0 && (
-                      <div className="pl-6 space-y-1">
+                      <div className="pl-7 mt-2 space-y-1.5">
                         {ch.topics.map((topicTitle, tIdx) => {
-                          const isDup = Boolean(
-                            existingTopicsSet?.has(topicTitle.toLowerCase().trim())
-                          );
+                          const isDup = Boolean(existingTopicsSet?.has(topicTitle.toLowerCase().trim()));
                           return (
                             <div key={tIdx} className="flex items-center gap-1.5">
                               <input
@@ -380,18 +269,15 @@ export const SyllabusImportModal: React.FC<SyllabusImportModalProps> = ({
                                       const nextTopics = [...item.topics];
                                       nextTopics[tIdx] = e.target.value;
                                       return { ...item, topics: nextTopics };
-                                    })
+                                    }),
                                   )
                                 }
-                                className={`${inputClass} py-1 text-[11px]`}
+                                className={`${fieldClass} !mt-0 !py-1.5`}
                               />
-                              {isDup && (
-                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-zinc-500/20 text-[#A7A9AD] shrink-0">
-                                  Duplicate
-                                </span>
-                              )}
-                              <button
-                                type="button"
+                              {isDup && <span className="text-xs text-faint shrink-0">have it</span>}
+                              <IconButton
+                                icon={X}
+                                label="Leave out topic"
                                 onClick={() =>
                                   setChapters((prev) =>
                                     prev.map((item, i) =>
@@ -400,14 +286,11 @@ export const SyllabusImportModal: React.FC<SyllabusImportModalProps> = ({
                                             ...item,
                                             topics: item.topics.filter((_, j) => j !== tIdx),
                                           }
-                                        : item
-                                    )
+                                        : item,
+                                    ),
                                   )
                                 }
-                                className="p-0.5 text-[#73767C] hover:text-rose-500 cursor-pointer shrink-0"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
+                              />
                             </div>
                           );
                         })}

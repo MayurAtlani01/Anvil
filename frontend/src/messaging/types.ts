@@ -136,6 +136,10 @@ export type AnvilMessage =
       mode: 'reading' | 'interview' | 'exam';
     }
   | {
+      type: 'CREATE_FLASHCARD';
+      text: string;
+    }
+  | {
       type: 'SET_READING_FOCUS';
       enabled: boolean;
     }

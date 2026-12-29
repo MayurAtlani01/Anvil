@@ -259,7 +259,11 @@ function normalizeQuizAttempts(raw: unknown): ExamQuizAttempt[] {
   return valid;
 }
 
+const LIBRARY_REFRESH_MS = 5 * 60 * 1000;
+
 export class StorageExamService implements ExamService {
+  private libraryCheckedAt = new Map<string, number>();
+
   async getPersonalPYQs(filter?: PyqFilter): Promise<Question[]> {
     const stored = await storage.get<Question[]>(EXAM_PYQS_KEY, []);
     const personal = (Array.isArray(stored) ? stored : [])
@@ -268,21 +272,27 @@ export class StorageExamService implements ExamService {
     return filterPyqList(personal, filter);
   }
 
-  async getLibraryPYQs(filter?: PyqFilter): Promise<Question[]> {
-    const apiData = await apiFetch<Question[]>('/api/exam/pyqs/library');
-    let library: Question[];
-
-    if (Array.isArray(apiData)) {
-      library = apiData
-        .filter((q) => q && q.mode === 'exam')
-        .map((q) => ({ ...q, isLibrary: true }));
-      await storage.set(EXAM_LIBRARY_PYQS_CACHE_KEY, library);
-    } else {
-      const cached = await storage.get<Question[]>(EXAM_LIBRARY_PYQS_CACHE_KEY, []);
-      library = (Array.isArray(cached) ? cached : []).map((q) => ({ ...q, isLibrary: true }));
+  /**
+   * The shared library, from its saved copy. The page never waits for the server: a newer copy is fetched
+   * now and then in the background, and saving it tells open pages to load again.
+   */
+  private async getLibrary<T extends object>(path: string, cacheKey: string): Promise<T[]> {
+    if (Date.now() - (this.libraryCheckedAt.get(path) ?? 0) > LIBRARY_REFRESH_MS) {
+      this.libraryCheckedAt.set(path, Date.now());
+      void apiFetch<T[]>(path)
+        .then((items) => (Array.isArray(items) ? storage.set(cacheKey, items) : undefined))
+        .catch((err) => console.debug('[Anvil Exam] The library was not refreshed:', err));
     }
+    const cached = await storage.get<T[]>(cacheKey, []);
+    return (Array.isArray(cached) ? cached : []).map((item) => ({ ...item, isLibrary: true }));
+  }
 
-    return filterPyqList(library, filter);
+  async getLibraryPYQs(filter?: PyqFilter): Promise<Question[]> {
+    const library = await this.getLibrary<Question>('/api/exam/pyqs/library', EXAM_LIBRARY_PYQS_CACHE_KEY);
+    return filterPyqList(
+      library.filter((q) => q.mode === 'exam'),
+      filter
+    );
   }
 
   async getPYQs(filter?: PyqFilter): Promise<Question[]> {
@@ -327,18 +337,10 @@ export class StorageExamService implements ExamService {
   }
 
   async getLibraryFormulas(filter?: FormulaFilter): Promise<Formula[]> {
-    const apiData = await apiFetch<Formula[]>('/api/exam/formulas/library');
-    let library: Formula[];
-
-    if (Array.isArray(apiData)) {
-      library = apiData.map((f) => ({ ...f, isLibrary: true }));
-      await storage.set(EXAM_LIBRARY_FORMULAS_CACHE_KEY, library);
-    } else {
-      const cached = await storage.get<Formula[]>(EXAM_LIBRARY_FORMULAS_CACHE_KEY, []);
-      library = (Array.isArray(cached) ? cached : []).map((f) => ({ ...f, isLibrary: true }));
-    }
-
-    return filterFormulaList(library, filter);
+    return filterFormulaList(
+      await this.getLibrary<Formula>('/api/exam/formulas/library', EXAM_LIBRARY_FORMULAS_CACHE_KEY),
+      filter
+    );
   }
 
   async getFormulas(filter?: FormulaFilter): Promise<Formula[]> {

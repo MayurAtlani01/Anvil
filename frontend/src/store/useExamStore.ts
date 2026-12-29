@@ -199,14 +199,8 @@ async function persistSyllabusAndSync(
 ): Promise<SyllabusSubject[]> {
   try {
     const saved = await examService.saveSyllabus(nextSubjects);
-    const [subjects, topics] = await Promise.all([
-      examService.getSubjects(),
-      examService.getTopics(),
-    ]);
     set({
       syllabusSubjects: saved,
-      subjects,
-      topics,
       syllabusError: null,
     });
     return saved;
@@ -216,6 +210,8 @@ async function persistSyllabusAndSync(
     throw err;
   }
 }
+
+let latestLoad = 0;
 
 export const useExamStore = create<ExamState>((set, get) => ({
   allPyqs: [],
@@ -247,6 +243,7 @@ export const useExamStore = create<ExamState>((set, get) => ({
   pomodoroSessions: [],
 
   loadExamData: async () => {
+    const run = ++latestLoad;
     set({ isLoading: true });
     try {
       const [
@@ -258,9 +255,6 @@ export const useExamStore = create<ExamState>((set, get) => ({
         questionAttempts,
         quizzes,
         quizAttempts,
-        subjects,
-        topics,
-        rankedTopics,
       ] = await Promise.all([
         examService.getPYQs(),
         examService.getFormulas(),
@@ -270,10 +264,10 @@ export const useExamStore = create<ExamState>((set, get) => ({
         examService.getQuestionAttempts(),
         examService.getQuizzes(),
         examService.getQuizAttempts(),
-        examService.getSubjects(),
-        examService.getTopics(),
-        examService.getFrequentlyAskedTopics(),
       ]);
+
+      // Something was saved while this was reading, and a newer load is on its way: do not bring old data back.
+      if (run !== latestLoad) return;
 
       const { selectedSubject, selectedTopic, selectedDifficulty, searchQuery } = get();
       const filtered = applyExamFilters(
@@ -296,9 +290,6 @@ export const useExamStore = create<ExamState>((set, get) => ({
         questionAttempts,
         quizzes,
         quizAttempts,
-        subjects,
-        topics,
-        rankedTopics,
         isLoading: false,
         syllabusError: null,
       });

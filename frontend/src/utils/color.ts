@@ -51,14 +51,10 @@ export function getAccentBorder(color: string, alpha = 0.3): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+/** Text on a solid accent button: dark on bright colours such as the brand coral. */
 export function getContrastTextColor(hex: string): string {
-  try {
-    const { r, g, b } = hexToRgb(hex);
-    const yiq = (r * 299 + g * 587 + b * 114) / 1000;
-    return yiq >= 160 ? '#0D0F10' : '#FFFFFF';
-  } catch {
-    return '#FFFFFF';
-  }
+  const { r, g, b } = hexToRgb(hex);
+  return (r * 299 + g * 587 + b * 114) / 1000 >= 128 ? '#111111' : '#FFFFFF';
 }
 
 /**
@@ -74,6 +70,7 @@ export function getAccentStyles(accentColor: string): Record<string, string> {
     '--brand-primary': accentColor,
     '--accent-color': accentColor,
     '--anvil-accent-rgb': rgb,
+    '--anvil-on-accent': getContrastTextColor(accentColor),
     '--anvil-accent-glow': 'transparent',
     '--anvil-accent-glow-subtle': 'transparent',
     '--anvil-accent-glow-strong': 'transparent',

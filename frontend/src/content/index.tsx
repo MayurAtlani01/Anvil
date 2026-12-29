@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom/client';
 import { ReadingContextualPopup, PopupSubView } from './ReadingContextualPopup';
-import { ReadingCollapsedRail, CollapsedFeatureId } from './ReadingCollapsedRail';
-import { InterviewCollapsedRail, InterviewFeatureId } from './InterviewCollapsedRail';
-import { ExamCollapsedRail, ExamFeatureId } from './ExamCollapsedRail';
+import { ReadingSelectionToolbar, ReadingSelectionAction } from './ReadingSelectionToolbar';
+import { SideRail } from './SideRail';
+import type { CollapsedFeatureId, ExamFeatureId, InterviewFeatureId } from './railFeatures';
 import { ExamSelectionManager } from './ExamSelectionManager';
 import { FloatingAudioPlayer } from './FloatingAudioPlayer';
 import { FloatingFlashcardCreator } from './FloatingFlashcardCreator';
@@ -11,10 +11,24 @@ import { FloatingInterviewCard } from './FloatingInterviewCard';
 import { FloatingExamCard } from './FloatingExamCard';
 import { ModeSwitchToast, ActiveMode } from './ModeSwitchToast';
 import { onRuntimeMessage } from '@/messaging/helpers';
-import { annotationsService } from '@/services';
+import { annotationsService, notesService } from '@/services';
+import { storage } from '@/services/storage/storage';
 import { getAccentStyles, getAccentSurface } from '@/utils/color';
 import { createContentMountController } from '@/utils/mv3Lifecycle';
 import { HIGHLIGHT_COLOR_BG_MAP } from '@/utils/sprint4Helpers';
+import {
+  DEFAULT_RAIL_POSITION,
+  RAIL_HIDDEN_KEY,
+  RAIL_HIDDEN_SITES_KEY,
+  RAIL_POSITION_KEY,
+  RailVisibility,
+  cleanPosition,
+  hideRailEverywhere,
+  hideRailOnSite,
+  isRailHidden,
+  loadVisibility,
+  siteOf,
+} from '@/utils/sideRail';
 import contentStyles from './content.css?inline';
 import { pageUrl } from '@/config/pageUrl';
 
@@ -37,22 +51,23 @@ export interface ReadingTarget {
 function highlightTextFallback(text: string, bgColor: string, borderColor: string): boolean {
   if (!text || text.length < 2) return false;
   const target = text.trim();
-  const walker = document.createTreeWalker(
-    document.body,
-    NodeFilter.SHOW_TEXT,
-    {
-      acceptNode: (node) => {
-        if (!node.nodeValue || !node.nodeValue.includes(target)) {
-          return NodeFilter.FILTER_SKIP;
-        }
-        const parent = node.parentElement;
-        if (!parent || parent.closest('#anvil-learning-shadow-root') || parent.tagName === 'SCRIPT' || parent.tagName === 'STYLE') {
-          return NodeFilter.FILTER_REJECT;
-        }
-        return NodeFilter.FILTER_ACCEPT;
-      },
-    }
-  );
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => {
+      if (!node.nodeValue || !node.nodeValue.includes(target)) {
+        return NodeFilter.FILTER_SKIP;
+      }
+      const parent = node.parentElement;
+      if (
+        !parent ||
+        parent.closest('#anvil-learning-shadow-root') ||
+        parent.tagName === 'SCRIPT' ||
+        parent.tagName === 'STYLE'
+      ) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
 
   const node = walker.nextNode();
   if (node && node.nodeValue) {
@@ -81,7 +96,7 @@ function highlightTextFallback(text: string, bgColor: string, borderColor: strin
 
 function ContentApp() {
   const [activeMode, setActiveMode] = useState<ActiveMode | null>('reading');
-  const [activeReadingFeature, setActiveReadingFeature] = useState<CollapsedFeatureId | null>(null);
+  const [chosenReadingFeature, setActiveReadingFeature] = useState<CollapsedFeatureId | null>(null);
   const [activeInterviewFeature, setActiveInterviewFeature] = useState<InterviewFeatureId | null>(null);
   const [activeExamFeature, setActiveExamFeature] = useState<ExamFeatureId | null>(null);
 
@@ -90,12 +105,29 @@ function ContentApp() {
   const [accentColor, setAccentColor] = useState<string>('#FF6845');
   const [isSidePanelOpen, setIsSidePanelOpen] = useState<boolean>(false);
 
+  // Side button: hidden until the saved choice is known, so it never flashes on a hidden site
+  const [railVisibility, setRailVisibility] = useState<RailVisibility | null>(null);
+  const [railPosition, setRailPosition] = useState<number>(DEFAULT_RAIL_POSITION);
+  const site = siteOf(window.location.href);
+  const railHidden = !railVisibility || isRailHidden(railVisibility, site);
+  // With the button hidden there is no way to switch a feature off, so none may stay on
+  const activeReadingFeature = railHidden ? null : chosenReadingFeature;
+
   // Mode Switch Toast state
   const [toastState, setToastState] = useState<{
     mode: ActiveMode;
-    nextMode: ActiveMode;
   } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  // The menu already shows the new mode, so a switch made there needs no message
+  const quietModeSwitchRef = useRef<{ mode: ActiveMode; at: number } | null>(null);
+
+  const showModeToast = (mode: ActiveMode) => {
+    const quiet = quietModeSwitchRef.current;
+    if (quiet && quiet.mode === mode && Date.now() - quiet.at < 2000) return;
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastState({ mode });
+    toastTimerRef.current = window.setTimeout(() => setToastState(null), 2500);
+  };
 
   const [readingFocus, setReadingFocus] = useState<boolean>(true);
 
@@ -117,6 +149,12 @@ function ContentApp() {
   const [popupSubView, setPopupSubView] = useState<PopupSubView>('meaning');
   const popupSubViewRef = useRef<PopupSubView>('meaning');
   const currentTargetTextRef = useRef<string>('');
+  // What the user picked for the selected text while no feature is switched on
+  const [selectionView, setSelectionView] = useState<'meaning' | 'translate' | 'flashcards' | null>(null);
+
+  useEffect(() => {
+    if (!readingTarget) setSelectionView(null);
+  }, [readingTarget]);
 
   useEffect(() => {
     popupSubViewRef.current = popupSubView;
@@ -138,41 +176,49 @@ function ContentApp() {
 
   // Restore state and listen for extension messages
   useEffect(() => {
-    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.get([
-        'anvil_mode',
-        'anvil_reading_mode',
-        'anvil_reading_hover',
-        'anvil_reading_focus',
-        'anvil_theme',
-        'anvil_accent_color',
-        'anvil_sidepanel_open',
-        'anvil_active_reading_feature',
-      ], (res) => {
-        if (res.anvil_mode) {
-          setActiveMode(res.anvil_mode as 'reading' | 'interview' | 'exam');
-        } else if (res.anvil_reading_mode !== undefined) {
-          setActiveMode(res.anvil_reading_mode ? 'reading' : null);
-        } else {
-          setActiveMode('reading');
-        }
-        if (res.anvil_active_reading_feature !== undefined) {
-          setActiveReadingFeature(res.anvil_active_reading_feature || null);
-        }
+    loadVisibility().then(setRailVisibility);
+    storage
+      .get<unknown>(RAIL_POSITION_KEY, DEFAULT_RAIL_POSITION)
+      .then((v) => setRailPosition(cleanPosition(v)));
 
-        if (res.anvil_reading_focus !== undefined) {
-          setReadingFocus(Boolean(res.anvil_reading_focus));
-        }
-        if (res.anvil_theme) {
-          setTheme(res.anvil_theme as 'dark' | 'light');
-        }
-        if (res.anvil_accent_color) {
-          setAccentColor(res.anvil_accent_color);
-        }
-        if (res.anvil_sidepanel_open !== undefined) {
-          setIsSidePanelOpen(Boolean(res.anvil_sidepanel_open));
-        }
-      });
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get(
+        [
+          'anvil_mode',
+          'anvil_reading_mode',
+          'anvil_reading_hover',
+          'anvil_reading_focus',
+          'anvil_theme',
+          'anvil_accent_color',
+          'anvil_sidepanel_open',
+          'anvil_active_reading_feature',
+        ],
+        (res) => {
+          if (res.anvil_mode) {
+            setActiveMode(res.anvil_mode as 'reading' | 'interview' | 'exam');
+          } else if (res.anvil_reading_mode !== undefined) {
+            setActiveMode(res.anvil_reading_mode ? 'reading' : null);
+          } else {
+            setActiveMode('reading');
+          }
+          if (res.anvil_active_reading_feature !== undefined) {
+            setActiveReadingFeature(res.anvil_active_reading_feature || null);
+          }
+
+          if (res.anvil_reading_focus !== undefined) {
+            setReadingFocus(Boolean(res.anvil_reading_focus));
+          }
+          if (res.anvil_theme) {
+            setTheme(res.anvil_theme as 'dark' | 'light');
+          }
+          if (res.anvil_accent_color) {
+            setAccentColor(res.anvil_accent_color);
+          }
+          if (res.anvil_sidepanel_open !== undefined) {
+            setIsSidePanelOpen(Boolean(res.anvil_sidepanel_open));
+          }
+        },
+      );
     }
 
     const restoreHighlights = async () => {
@@ -187,7 +233,8 @@ function ContentApp() {
     restoreHighlights();
 
     // Storage change listener for instant cross-surface synchronization
-    let handleStorageChange: ((changes: { [key: string]: chrome.storage.StorageChange }) => void) | null = null;
+    let handleStorageChange: ((changes: { [key: string]: chrome.storage.StorageChange }) => void) | null =
+      null;
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       handleStorageChange = (changes: { [key: string]: chrome.storage.StorageChange }) => {
         if (changes.anvil_mode !== undefined) {
@@ -197,10 +244,7 @@ function ContentApp() {
             setActiveReadingFeature(null);
             setActiveInterviewFeature(null);
             setActiveExamFeature(null);
-            const afterNext = NEXT_MODE_MAP[newM] || 'reading';
-            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-            setToastState({ mode: newM, nextMode: afterNext });
-            toastTimerRef.current = window.setTimeout(() => setToastState(null), 2500);
+            showModeToast(newM);
           }
         } else if (changes.anvil_reading_mode !== undefined) {
           if (changes.anvil_reading_mode.newValue === false) {
@@ -225,8 +269,16 @@ function ContentApp() {
         if (changes.anvil_sidepanel_open !== undefined) {
           setIsSidePanelOpen(Boolean(changes.anvil_sidepanel_open.newValue));
         }
+        if (changes[RAIL_HIDDEN_KEY] || changes[RAIL_HIDDEN_SITES_KEY]) {
+          loadVisibility().then(setRailVisibility);
+        }
+        if (changes[RAIL_POSITION_KEY]) {
+          setRailPosition(cleanPosition(changes[RAIL_POSITION_KEY].newValue));
+        }
         if (changes.anvil_active_reading_feature !== undefined) {
-          setActiveReadingFeature((changes.anvil_active_reading_feature.newValue as CollapsedFeatureId) || null);
+          setActiveReadingFeature(
+            (changes.anvil_active_reading_feature.newValue as CollapsedFeatureId) || null,
+          );
         }
       };
 
@@ -258,10 +310,7 @@ function ContentApp() {
           setActiveReadingFeature(null);
           setActiveInterviewFeature(null);
           setActiveExamFeature(null);
-          const afterNext = NEXT_MODE_MAP[newM] || 'reading';
-          if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-          setToastState({ mode: newM, nextMode: afterNext });
-          toastTimerRef.current = window.setTimeout(() => setToastState(null), 2500);
+          showModeToast(newM);
         }
         sendResponse({ success: true });
         return true;
@@ -279,6 +328,9 @@ function ContentApp() {
       } else if (message.type === 'SET_READING_HOVER_MODE') {
         sendResponse({ success: true });
         return true;
+      } else if (message.type === 'CREATE_FLASHCARD') {
+        setFlashcardText(message.text);
+        setShowFlashcardModal(true);
       } else if (message.type === 'SET_READING_FOCUS') {
         setReadingFocus(Boolean(message.enabled));
         sendResponse({ success: true });
@@ -314,8 +366,6 @@ function ContentApp() {
     }
   }, [isReadingLayerActive]);
 
-
-
   // Read Aloud Mode: Click on paragraph to read
   useEffect(() => {
     if (!isReadingLayerActive || activeReadingFeature !== 'read') {
@@ -342,7 +392,7 @@ function ContentApp() {
   // Strictly triggers ONLY on mouseup after user deliberately selects a word or text
   // ZERO hover popups. ZERO interruption while user is dragging or selecting text.
   useEffect(() => {
-    if (!isReadingLayerActive || !activeReadingFeature) {
+    if (!isReadingLayerActive) {
       setReadingTarget(null);
       currentTargetTextRef.current = '';
       return;
@@ -370,6 +420,13 @@ function ContentApp() {
       isSelectingRef.current = false;
       const target = e.target as HTMLElement | null;
       if (target && target.closest(`#${SHADOW_HOST_ID}`)) {
+        return;
+      }
+      // Someone selecting their own text in an editor is writing, not reading
+      if (
+        !activeReadingFeature &&
+        target?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')
+      ) {
         return;
       }
 
@@ -400,6 +457,7 @@ function ContentApp() {
           if (activeReadingFeature === 'annotate') {
             handleAnnotateTarget(text, range);
           } else if (
+            !activeReadingFeature ||
             activeReadingFeature === 'meaning' ||
             activeReadingFeature === 'flashcards' ||
             activeReadingFeature === 'translate'
@@ -471,7 +529,6 @@ function ContentApp() {
     };
   }, [isReadingLayerActive, activeReadingFeature]);
 
-
   // Visual Highlight Helper
   const applyVisualHighlight = (text: string, color: string = 'yellow', customRange?: Range) => {
     const colorBgMap: Record<string, string> = {
@@ -523,7 +580,6 @@ function ContentApp() {
       color: 'yellow',
     });
   };
-
 
   // Speech / TTS Handlers
   const handleStartSpeech = (textToSpeak?: string, overrideRate?: number) => {
@@ -600,22 +656,9 @@ function ContentApp() {
     setActiveExamFeature((prev) => (prev === id ? null : id));
   };
 
-  const NEXT_MODE_MAP: Record<ActiveMode, ActiveMode> = {
-    exam: 'reading',
-    reading: 'interview',
-    interview: 'exam',
-  };
-
-  const MODE_DISPLAY_NAMES: Record<ActiveMode, string> = {
-    reading: 'Reading Mode',
-    interview: 'Interview Mode',
-    exam: 'Exam Mode',
-  };
-
-  const handleCycleMode = () => {
-    const current: ActiveMode = activeMode || 'reading';
-    const next: ActiveMode = NEXT_MODE_MAP[current] || 'reading';
-    const afterNext: ActiveMode = NEXT_MODE_MAP[next] || 'interview';
+  const handleSelectMode = (next: ActiveMode) => {
+    quietModeSwitchRef.current = { mode: next, at: Date.now() };
+    setToastState(null);
 
     // 1. Immediately update active mode
     setActiveMode(next);
@@ -629,40 +672,31 @@ function ContentApp() {
       setIsSpeaking(false);
     }
 
-    // 2. Trigger floating notification toast
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
-    setToastState({
-      mode: next,
-      nextMode: afterNext,
-    });
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastState(null);
-    }, 2500);
-
-    // 3. Persist to chrome.storage.local for sync with sidepanel, popup and options
-    const defaultSubView = next === 'reading' ? 'summary' : next === 'interview' ? 'rounds' : 'pyqs';
+    // 2. Persist to chrome.storage.local for sync with sidepanel, popup and options
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       chrome.storage.local.set({
         anvil_mode: next,
-        anvil_active_mode: { mode: next, subView: defaultSubView },
+        anvil_active_mode: { mode: next, subView: 'home' },
         anvil_reading_mode: true,
         anvil_reading_hover: next === 'reading' && readingFocus,
       });
     }
 
-    // 4. Send background message to notify all extension contexts
+    // 3. Send background message to notify all extension contexts
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      chrome.runtime.sendMessage({
-        type: 'ACTIVATE_MODE',
-        mode: next,
-      }).catch(() => {});
+      chrome.runtime
+        .sendMessage({
+          type: 'ACTIVATE_MODE',
+          mode: next,
+        })
+        .catch(() => {});
     }
   };
 
   const handleToggleDashboard = (targetMode: 'reading' | 'interview' | 'exam', subView?: string) => {
-    console.log(`[Anvil] Toggle side panel clicked in content script for mode: ${targetMode}, subView: ${subView || 'default'}, current isSidePanelOpen: ${isSidePanelOpen}`);
+    console.log(
+      `[Anvil] Toggle side panel clicked in content script for mode: ${targetMode}, subView: ${subView || 'default'}, current isSidePanelOpen: ${isSidePanelOpen}`,
+    );
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       chrome.runtime.sendMessage({ type: 'TOGGLE_SIDE_PANEL', mode: targetMode, subView }, (res) => {
         console.log('[Anvil] Background response for TOGGLE_SIDE_PANEL:', res);
@@ -671,7 +705,9 @@ function ContentApp() {
   };
 
   const handleExpandDashboard = (targetMode: 'reading' | 'interview' | 'exam', subView?: string) => {
-    console.log(`[Anvil] Expand button clicked in content script for mode: ${targetMode}, subView: ${subView || 'default'}, sending OPEN_SIDE_PANEL`);
+    console.log(
+      `[Anvil] Expand button clicked in content script for mode: ${targetMode}, subView: ${subView || 'default'}, sending OPEN_SIDE_PANEL`,
+    );
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL', mode: targetMode, subView }, (res) => {
         console.log('[Anvil] Background response for OPEN_SIDE_PANEL:', res);
@@ -679,41 +715,107 @@ function ContentApp() {
     }
   };
 
+  const handleMoveRail = (position: number) => {
+    setRailPosition(position);
+    storage.set(RAIL_POSITION_KEY, position).catch(() => {});
+  };
+
+  const handleHideRail = (scope: 'site' | 'everywhere') => {
+    setActiveReadingFeature(null);
+    setActiveInterviewFeature(null);
+    setActiveExamFeature(null);
+    handleStopSpeech();
+    const saved = scope === 'site' && site ? hideRailOnSite(site) : hideRailEverywhere();
+    saved
+      .then(loadVisibility)
+      .then(setRailVisibility)
+      .catch((err) => console.debug('[Anvil Content] Could not hide the side button:', err));
+  };
+
+  const handleSelectionAction = (action: ReadingSelectionAction) => {
+    if (!readingTarget) return;
+    if (action === 'mark') {
+      handleAnnotateTarget().catch((err) =>
+        console.debug('[Anvil Content] Could not save the highlight:', err),
+      );
+      setReadingTarget(null);
+    } else if (action === 'listen') {
+      handleStartSpeech(readingTarget.text);
+      setReadingTarget(null);
+    } else {
+      setSelectionView(action);
+    }
+  };
+
+  const handleSaveNote = async (content: string) => {
+    await notesService.create({
+      url: pageUrl(),
+      pageTitle: document.title || window.location.hostname,
+      selectionText: readingTarget?.text,
+      content,
+    });
+  };
+
   if (!activeMode) {
     return null;
   }
+
+  const activeFeature =
+    activeMode === 'reading'
+      ? activeReadingFeature
+      : activeMode === 'exam'
+        ? activeExamFeature
+        : activeInterviewFeature;
+  const popupFeature = activeReadingFeature ?? selectionView;
+
+  const handleToggleFeature = (id: string) => {
+    if (activeMode === 'reading') handleToggleReadingFeature(id as CollapsedFeatureId);
+    else if (activeMode === 'exam') handleToggleExamFeature(id as ExamFeatureId);
+    else handleToggleInterviewFeature(id as InterviewFeatureId);
+  };
 
   return (
     <div
       id="anvil-theme-root"
       className={`anvil-theme-wrapper ${theme}`}
-      style={{
-        ...getAccentStyles(accentColor),
-        display: 'contents',
-      } as React.CSSProperties}
+      style={
+        {
+          ...getAccentStyles(accentColor),
+          display: 'contents',
+        } as React.CSSProperties
+      }
     >
+      {!railHidden && (
+        <SideRail
+          mode={activeMode}
+          activeFeature={activeFeature}
+          onToggleFeature={handleToggleFeature}
+          onSelectMode={handleSelectMode}
+          onTogglePanel={() =>
+            handleToggleDashboard(
+              activeMode,
+              activeMode === 'reading' ? undefined : activeFeature || undefined,
+            )
+          }
+          isSidePanelOpen={isSidePanelOpen}
+          position={railPosition}
+          onPositionChange={handleMoveRail}
+          site={site}
+          onHideHere={() => handleHideRail('site')}
+          onHideEverywhere={() => handleHideRail('everywhere')}
+        />
+      )}
+
       {/* ============================================================ */}
       {/* 1. READING MODE                                              */}
       {/* ============================================================ */}
       {activeMode === 'reading' && (
         <>
-          {/* Collapsed feature rail */}
-          <ReadingCollapsedRail
-            activeFeature={activeReadingFeature}
-            onToggleFeature={handleToggleReadingFeature}
-            onExpandDashboard={() => handleToggleDashboard('reading')}
-            isSidePanelOpen={isSidePanelOpen}
-            onCycleMode={handleCycleMode}
-            nextModeName={MODE_DISPLAY_NAMES[NEXT_MODE_MAP['reading']]}
-            accentColor={accentColor}
-          />
-
           {/* Read Aloud Audio Bar with Stop/Pause controls */}
           {(activeReadingFeature === 'read' || isSpeaking) && (
             <FloatingAudioPlayer
               isSpeaking={isSpeaking}
               onPlayPause={handleToggleSpeech}
-              onStop={handleStopSpeech}
               onSpeedChange={handleSpeedChange}
               currentSpeed={speechRate}
               onClose={() => {
@@ -725,29 +827,38 @@ function ContentApp() {
             />
           )}
 
-          {/* Reading Focus Contextual Popup: strictly gated to active reading features (meaning, flashcards, translate) */}
+          {/* Text selected with no feature on: offer the actions by name */}
+          {isReadingLayerActive && !popupFeature && readingTarget && (
+            <ReadingSelectionToolbar
+              key={readingTarget.text}
+              rect={readingTarget.rect}
+              onAction={handleSelectionAction}
+              onSaveNote={handleSaveNote}
+              onClose={() => setReadingTarget(null)}
+            />
+          )}
+
+          {/* Contextual popup for the feature that is on, or the action picked for the selection */}
           {isReadingLayerActive &&
-            activeReadingFeature &&
-            activeReadingFeature !== 'annotate' &&
-            activeReadingFeature !== 'read' &&
+            popupFeature &&
+            popupFeature !== 'annotate' &&
+            popupFeature !== 'read' &&
             readingTarget &&
             !showFlashcardModal && (
               <ReadingContextualPopup
                 targetText={readingTarget.text}
                 targetRect={readingTarget.rect}
                 initialView={
-                  activeReadingFeature === 'flashcards'
+                  popupFeature === 'flashcards'
                     ? 'flashcard_confirm'
-                    : activeReadingFeature === 'translate'
-                    ? 'translate'
-                    : 'meaning'
+                    : popupFeature === 'translate'
+                      ? 'translate'
+                      : 'meaning'
                 }
-                onAnnotate={() => handleAnnotateTarget()}
                 onClose={() => {
                   setReadingTarget(null);
                   currentTargetTextRef.current = '';
                 }}
-                accentColor={accentColor}
                 onViewChange={(v) => {
                   setPopupSubView(v);
                   popupSubViewRef.current = v;
@@ -762,16 +873,6 @@ function ContentApp() {
       {/* ============================================================ */}
       {activeMode === 'interview' && (
         <>
-          <InterviewCollapsedRail
-            activeFeature={activeInterviewFeature}
-            onToggleFeature={handleToggleInterviewFeature}
-            onExpandDashboard={() => handleToggleDashboard('interview', activeInterviewFeature || undefined)}
-            isSidePanelOpen={isSidePanelOpen}
-            onCycleMode={handleCycleMode}
-            nextModeName={MODE_DISPLAY_NAMES[NEXT_MODE_MAP['interview']]}
-            accentColor={accentColor}
-          />
-
           {activeInterviewFeature && (
             <FloatingInterviewCard
               feature={activeInterviewFeature}
@@ -787,17 +888,7 @@ function ContentApp() {
       {/* ============================================================ */}
       {activeMode === 'exam' && (
         <>
-          <ExamCollapsedRail
-            activeFeature={activeExamFeature}
-            onToggleFeature={handleToggleExamFeature}
-            onExpandDashboard={() => handleToggleDashboard('exam', activeExamFeature || undefined)}
-            isSidePanelOpen={isSidePanelOpen}
-            onCycleMode={handleCycleMode}
-            nextModeName={MODE_DISPLAY_NAMES[NEXT_MODE_MAP['exam']]}
-            accentColor={accentColor}
-          />
-
-          <ExamSelectionManager accentColor={accentColor} />
+          <ExamSelectionManager />
 
           {activeExamFeature && (
             <FloatingExamCard
@@ -809,17 +900,20 @@ function ContentApp() {
         </>
       )}
 
+      {/* Opened from the right-click menu, in any mode */}
+      {showFlashcardModal && (
+        <FloatingFlashcardCreator
+          key={flashcardText}
+          initialText={flashcardText}
+          onClose={() => setShowFlashcardModal(false)}
+          onSaved={() => setReadingTarget(null)}
+        />
+      )}
+
       {/* ============================================================ */}
       {/* 4. MODE SWITCH TOAST NOTIFICATION                            */}
       {/* ============================================================ */}
-      {toastState && (
-        <ModeSwitchToast
-          mode={toastState.mode}
-          nextMode={toastState.nextMode}
-          accentColor={accentColor}
-          onClose={() => setToastState(null)}
-        />
-      )}
+      {toastState && <ModeSwitchToast mode={toastState.mode} />}
     </div>
   );
 }
@@ -861,7 +955,8 @@ function initContentScript() {
 
   const host = document.createElement('div');
   host.id = SHADOW_HOST_ID;
-  host.style.cssText = 'display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 100% !important; height: 100% !important; z-index: 2147483647 !important; pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: none !important; background: transparent !important;';
+  host.style.cssText =
+    'display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 100% !important; height: 100% !important; z-index: 2147483647 !important; pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: none !important; background: transparent !important;';
   document.body.appendChild(host);
 
   const shadowRoot = host.attachShadow({ mode: 'open' });

@@ -1,14 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Clock,
-  Coffee,
-  Flame,
-  Pause,
-  Play,
-  RotateCcw,
-  SkipForward,
-  BookOpen,
-} from 'lucide-react';
+import { Pause, Play, RotateCcw, SkipForward, X } from 'lucide-react';
+import { Button, Chips, IconButton, SelectField, TextField } from '@/panel/ui';
 import { useExamStore } from '@/store/useExamStore';
 import { PomodoroPreset } from '@/types';
 import { PRESET_DURATIONS } from './pomodoroEngine';
@@ -25,9 +17,6 @@ interface PomodoroTimerProps {
     title?: string;
   } | null;
   onConsumePrefill?: () => void;
-  isDark: boolean;
-  accentColor: string;
-  contrastText: string;
 }
 
 function formatClock(ms: number): string {
@@ -37,13 +26,7 @@ function formatClock(ms: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
-  prefillCapture,
-  onConsumePrefill,
-  isDark,
-  accentColor,
-  contrastText,
-}) => {
+export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({ prefillCapture, onConsumePrefill }) => {
   const {
     syllabusSubjects,
     pomodoroState,
@@ -59,12 +42,8 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
   } = useExamStore();
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [customFocusInput, setCustomFocusInput] = useState<string>(
-    String(pomodoroState.focusMinutes)
-  );
-  const [customBreakInput, setCustomBreakInput] = useState<string>(
-    String(pomodoroState.breakMinutes)
-  );
+  const [customFocusInput, setCustomFocusInput] = useState<string>(String(pomodoroState.focusMinutes));
+  const [customBreakInput, setCustomBreakInput] = useState<string>(String(pomodoroState.breakMinutes));
   const [focusSuggestionCapture, setFocusSuggestionCapture] = useState<{
     text: string;
     url?: string;
@@ -75,7 +54,7 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
 
   const studySuggestion = useMemo(
     () => suggestSyllabusMatch(syllabusSubjects, focusSuggestionCapture),
-    [syllabusSubjects, focusSuggestionCapture]
+    [syllabusSubjects, focusSuggestionCapture],
   );
 
   // Reconcile on mount (handles completed alarms while panel was closed)
@@ -139,11 +118,7 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
   }, [pomodoroState.status, pomodoroState.endTimestamp, pomodoroState.remainingMs, nowMs]);
 
   const totalPhaseMs =
-    (pomodoroState.phase === 'focus'
-      ? pomodoroState.focusMinutes
-      : pomodoroState.breakMinutes) *
-    60 *
-    1000;
+    (pomodoroState.phase === 'focus' ? pomodoroState.focusMinutes : pomodoroState.breakMinutes) * 60 * 1000;
 
   const progressPct =
     totalPhaseMs > 0
@@ -188,324 +163,142 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
     await setPomodoroPreset('custom', f, b);
   };
 
-  const isLocked = pomodoroState.status !== 'idle';
-  const selectClass = `w-full px-2 py-1.5 rounded-lg text-[11px] font-medium border focus:outline-none ${
-    isDark
-      ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4]'
-      : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#111827]'
-  }`;
+  const isFocus = pomodoroState.phase === 'focus';
+  const { status } = pomodoroState;
+  const studying = [pomodoroState.focusTitle, pomodoroState.subjectName, pomodoroState.chapterTitle].filter(
+    Boolean,
+  );
 
   return (
-    <div className="space-y-3">
-      {/* Main Timer Card */}
-      <div
-        className={`p-3.5 rounded-xl border space-y-3 ${
-          isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-        }`}
-      >
-        {/* Phase & Status Header */}
-        <div className="flex items-center justify-between">
-          <span
-            className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider border inline-flex items-center gap-1"
-            style={
-              pomodoroState.phase === 'focus'
-                ? {
-                    backgroundColor: `${accentColor}18`,
-                    borderColor: `${accentColor}40`,
-                    color: accentColor,
-                  }
-                : {
-                    backgroundColor: 'rgba(52, 211, 153, 0.14)',
-                    borderColor: 'rgba(52, 211, 153, 0.35)',
-                    color: '#34D399',
-                  }
-            }
-          >
-            {pomodoroState.phase === 'focus' ? (
-              <Flame className="w-3 h-3" />
-            ) : (
-              <Coffee className="w-3 h-3" />
-            )}
-            <span>{pomodoroState.phase === 'focus' ? 'Focus Session' : 'Break Time'}</span>
-          </span>
-
-          <span
-            className={`text-[10px] font-mono font-semibold uppercase ${
-              isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'
-            }`}
-          >
-            {pomodoroState.status}
-          </span>
+    <div>
+      <div className="text-center">
+        <p className="text-sm font-bold text-soft">
+          {isFocus ? `Round ${pomodoroState.completedCycles + 1}` : 'Break'}
+          {status === 'paused' && ', paused'}
+        </p>
+        <p
+          role="timer"
+          className={`mt-1 text-[5.5rem] leading-none font-black tabular-nums tracking-[-0.06em] ${
+            isFocus ? 'text-accent' : 'text-ink'
+          }`}
+        >
+          {formatClock(remainingMs)}
+        </p>
+        {studying.length > 0 && <p className="mt-2 text-sm text-soft truncate">{studying.join(', ')}</p>}
+        <div className="anvil-exam-progress-track mt-5 bg-raised">
+          <div className="anvil-exam-progress-fill bg-accent" style={{ width: `${progressPct}%` }} />
         </div>
+      </div>
 
-        {/* Countdown Clock */}
-        <div className="text-center py-1 space-y-2">
-          <div
-            className={`text-4xl font-black font-mono tracking-tight ${
-              isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'
-            }`}
-          >
-            {formatClock(remainingMs)}
-          </div>
+      <div className="flex items-center gap-2 mt-4">
+        {status === 'idle' && (
+          <Button kind="main" wide icon={Play} onClick={startPomodoroTimer}>
+            {isFocus ? 'Start' : 'Start Break'}
+          </Button>
+        )}
+        {status === 'running' && (
+          <Button kind="main" wide icon={Pause} onClick={pausePomodoroTimer}>
+            Pause
+          </Button>
+        )}
+        {status === 'paused' && (
+          <Button kind="main" wide icon={Play} onClick={resumePomodoroTimer}>
+            Resume
+          </Button>
+        )}
+        <IconButton icon={RotateCcw} label="Reset timer" className="w-12 h-12" onClick={resetPomodoroTimer} />
+        <IconButton
+          icon={SkipForward}
+          label="Skip to the next part"
+          className="w-12 h-12"
+          onClick={skipPomodoroTimerPhase}
+        />
+      </div>
 
-          <div
-            className="anvil-exam-progress-track"
-            style={{ backgroundColor: isDark ? '#17191C' : '#E5E7EB' }}
-          >
-            <div
-              className="anvil-exam-progress-fill"
-              style={{
-                width: `${progressPct}%`,
-                backgroundColor: pomodoroState.phase === 'focus' ? accentColor : '#34D399',
-              }}
-            />
-          </div>
-
-          {(pomodoroState.focusTitle || pomodoroState.subjectName) && (
-            <div className="space-y-1">
-              {pomodoroState.focusTitle && (
-                <div
-                  className={`text-[11px] font-bold px-2 py-0.5 rounded-md inline-block max-w-full truncate ${
-                    isDark ? 'bg-[#17191C] text-[#F5F5F4]' : 'bg-[#FFFFFF] text-[#111827]'
-                  }`}
-                >
-                  Focus: {pomodoroState.focusTitle}
-                </div>
-              )}
-              {pomodoroState.subjectName && (
-                <div
-                  className={`text-[10px] flex items-center justify-center gap-1 ${
-                    isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'
-                  }`}
-                >
-                  <BookOpen className="w-3 h-3" style={{ color: accentColor }} />
-                  <span>
-                    {pomodoroState.subjectName}
-                    {pomodoroState.chapterTitle ? ` › ${pomodoroState.chapterTitle}` : ''}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Timer Controls */}
-        <div className="flex items-center justify-center gap-2">
-          {pomodoroState.status === 'idle' && (
-            <button
-              type="button"
-              onClick={startPomodoroTimer}
-              style={{ backgroundColor: accentColor, color: contrastText }}
-              className="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Start {pomodoroState.phase === 'focus' ? 'Focus' : 'Break'}</span>
-            </button>
-          )}
-
-          {pomodoroState.status === 'running' && (
-            <button
-              type="button"
-              onClick={pausePomodoroTimer}
-              style={{ backgroundColor: accentColor, color: contrastText }}
-              className="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              <Pause className="w-3.5 h-3.5" />
-              <span>Pause</span>
-            </button>
-          )}
-
-          {pomodoroState.status === 'paused' && (
-            <button
-              type="button"
-              onClick={resumePomodoroTimer}
-              style={{ backgroundColor: accentColor, color: contrastText }}
-              className="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Resume</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={resetPomodoroTimer}
-            title="Reset timer"
-            className={`px-3 py-2 rounded-xl text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
-              isDark
-                ? 'bg-[#17191C] border-[#292C30] text-[#A7A9AD] hover:text-[#F5F5F4]'
-                : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#4B5563] hover:text-[#111827]'
-            }`}
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={skipPomodoroTimerPhase}
-            title="Skip current phase"
-            className={`px-3 py-2 rounded-xl text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
-              isDark
-                ? 'bg-[#17191C] border-[#292C30] text-[#A7A9AD] hover:text-[#F5F5F4]'
-                : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#4B5563] hover:text-[#111827]'
-            }`}
-          >
-            <SkipForward className="w-3.5 h-3.5" />
-            <span>Skip</span>
-          </button>
-        </div>
-
-        {/* Presets */}
-        <div className={`pt-2.5 border-t space-y-2 ${isDark ? 'border-[#202327]' : 'border-[#E5E7EB]'}`}>
-          <div className="flex items-center justify-between">
-            <span className={`text-[10px] font-bold uppercase ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-              Timer Preset
-            </span>
-            {isLocked && (
-              <span className={`text-[9px] ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                Reset to change duration
-              </span>
-            )}
-          </div>
-
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { id: '25_5', label: '25 / 5 min' },
-                { id: '50_10', label: '50 / 10 min' },
-                { id: 'custom', label: 'Custom' },
-              ] as const
-            ).map((p) => {
-              const active = pomodoroState.preset === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  disabled={isLocked}
-                  onClick={() => handleSelectPreset(p.id)}
-                  style={
-                    active
-                      ? {
-                          backgroundColor: `${accentColor}18`,
-                          borderColor: `${accentColor}45`,
-                          color: accentColor,
-                        }
-                      : undefined
-                  }
-                  className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                    active
-                      ? ''
-                      : isDark
-                      ? 'bg-[#17191C] border-[#292C30] text-[#A7A9AD]'
-                      : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#4B5563]'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {pomodoroState.preset === 'custom' && (
-            <div className="grid grid-cols-3 gap-1.5 items-end pt-1">
-              <div>
-                <label className={`block text-[9px] font-semibold mb-0.5 ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                  Focus (min)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={180}
-                  disabled={isLocked}
-                  value={customFocusInput}
-                  onChange={(e) => setCustomFocusInput(e.target.value)}
-                  className={selectClass}
-                />
-              </div>
-              <div>
-                <label className={`block text-[9px] font-semibold mb-0.5 ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                  Break (min)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  disabled={isLocked}
-                  value={customBreakInput}
-                  onChange={(e) => setCustomBreakInput(e.target.value)}
-                  className={selectClass}
-                />
-              </div>
-              <button
-                type="button"
-                disabled={isLocked}
-                onClick={handleApplyCustom}
-                style={{ backgroundColor: accentColor, color: contrastText }}
-                className="py-1.5 px-2 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-50"
-              >
-                Apply
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Captured Study Focus Context + Syllabus Association */}
-        <div className={`pt-2 border-t space-y-2 ${isDark ? 'border-[#202327]' : 'border-[#E5E7EB]'}`}>
-          <SyllabusSuggestionBanner
-            suggestion={studySuggestion}
-            currentSubjectId={pomodoroState.subjectId || ''}
-            currentChapterId={pomodoroState.chapterId || ''}
-            isDark={isDark}
-            accentColor={accentColor}
-            onApply={(sid, cid) => {
-              const sub = syllabusSubjects.find((s) => s.id === sid);
-              const ch = sub?.chapters.find((c) => c.id === cid);
-              setPomodoroTarget({
-                subjectId: sub?.id,
-                subjectName: sub?.name,
-                chapterId: ch?.id,
-                chapterTitle: ch?.title,
-              });
-            }}
+      {status === 'idle' && (
+        <div className="mt-4">
+          <Chips
+            label="Length"
+            options={[
+              { id: '25_5', label: '25 / 5' },
+              { id: '50_10', label: '50 / 10' },
+              { id: 'custom', label: 'Custom' },
+            ]}
+            value={pomodoroState.preset}
+            onChange={(preset) => void handleSelectPreset(preset)}
           />
-
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <label className={`text-[10px] font-bold uppercase ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                Study Focus Topic
-              </label>
-              {pomodoroState.focusTitle && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPomodoroTarget({
-                      focusTitle: undefined,
-                      focusContext: undefined,
-                      sourceUrl: undefined,
-                      sourceTitle: undefined,
-                    })
-                  }
-                  className="text-[10px] text-[#73767C] hover:text-rose-400 cursor-pointer"
-                >
-                  Clear focus
-                </button>
-              )}
+          {pomodoroState.preset === 'custom' && (
+            <div className="grid grid-cols-3 gap-2 items-end mt-3">
+              <TextField
+                label="Focus, min"
+                type="number"
+                min={1}
+                max={180}
+                value={customFocusInput}
+                onChange={(e) => setCustomFocusInput(e.target.value)}
+              />
+              <TextField
+                label="Break, min"
+                type="number"
+                min={1}
+                max={60}
+                value={customBreakInput}
+                onChange={(e) => setCustomBreakInput(e.target.value)}
+              />
+              <Button className="h-11" onClick={() => void handleApplyCustom()}>
+                Set
+              </Button>
             </div>
-            <input
-              type="text"
-              value={pomodoroState.focusTitle || ''}
-              onChange={(e) => setPomodoroTarget({ focusTitle: e.target.value })}
-              placeholder="Optional topic or captured webpage focus..."
-              className={selectClass}
-            />
-          </div>
+          )}
+        </div>
+      )}
 
-          <label className={`block text-[10px] font-bold uppercase ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-            Studying Subject & Chapter
-          </label>
+      <div className="mt-6 space-y-3">
+        <SyllabusSuggestionBanner
+          suggestion={studySuggestion}
+          currentSubjectId={pomodoroState.subjectId || ''}
+          currentChapterId={pomodoroState.chapterId || ''}
+          onApply={(sid, cid) => {
+            const sub = syllabusSubjects.find((s) => s.id === sid);
+            const ch = sub?.chapters.find((c) => c.id === cid);
+            setPomodoroTarget({
+              subjectId: sub?.id,
+              subjectName: sub?.name,
+              chapterId: ch?.id,
+              chapterTitle: ch?.title,
+            });
+          }}
+        />
+
+        <div className="relative">
+          <TextField
+            label="Working on"
+            placeholder="Optional"
+            className="pr-11"
+            value={pomodoroState.focusTitle || ''}
+            onChange={(e) => setPomodoroTarget({ focusTitle: e.target.value })}
+          />
+          {pomodoroState.focusTitle && (
+            <IconButton
+              icon={X}
+              label="Clear topic"
+              className="absolute right-1 bottom-1"
+              onClick={() =>
+                setPomodoroTarget({
+                  focusTitle: undefined,
+                  focusContext: undefined,
+                  sourceUrl: undefined,
+                  sourceTitle: undefined,
+                })
+              }
+            />
+          )}
+        </div>
+
+        {syllabusSubjects.length > 0 && (
           <div className="grid grid-cols-2 gap-2">
-            <select
+            <SelectField
+              label="Subject"
               value={pomodoroState.subjectId || ''}
               onChange={(e) => {
                 const sub = syllabusSubjects.find((s) => s.id === e.target.value);
@@ -516,19 +309,18 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
                   chapterTitle: undefined,
                 });
               }}
-              className={selectClass}
             >
-              <option value="">General Study</option>
+              <option value="">Any</option>
               {syllabusSubjects.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
               ))}
-            </select>
-
-            <select
+            </SelectField>
+            <SelectField
+              label="Chapter"
               value={pomodoroState.chapterId || ''}
-              disabled={!selectedSubject || availableChapters.length === 0}
+              disabled={availableChapters.length === 0}
               onChange={(e) => {
                 const ch = availableChapters.find((c) => c.id === e.target.value);
                 setPomodoroTarget({
@@ -538,101 +330,41 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
                   chapterTitle: ch?.title,
                 });
               }}
-              className={`${selectClass} disabled:opacity-50`}
             >
-              <option value="">All Chapters</option>
+              <option value="">Any</option>
               {availableChapters.map((ch) => (
                 <option key={ch.id} value={ch.id}>
                   {ch.title}
                 </option>
               ))}
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Today's Study Stats */}
-      <div className="grid grid-cols-2 gap-2">
-        <div
-          className={`p-3 rounded-xl border text-center ${
-            isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-          }`}
-        >
-          <div className="text-lg font-black font-mono" style={{ color: accentColor }}>
-            {todayStats.count}
-          </div>
-          <div className={`text-[10px] font-semibold ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-            Sessions Today
-          </div>
-        </div>
-
-        <div
-          className={`p-3 rounded-xl border text-center ${
-            isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-          }`}
-        >
-          <div className={`text-lg font-black font-mono ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-            {todayStats.minutes}m
-          </div>
-          <div className={`text-[10px] font-semibold ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-            Focused Today
-          </div>
-        </div>
-      </div>
-
-      {/* Session History */}
-      <div
-        className={`p-3 rounded-xl border space-y-2 ${
-          isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-        }`}
-      >
-        <div className="flex items-center justify-between">
-          <span className={`text-[11px] font-bold flex items-center gap-1.5 ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-            <Clock className="w-3.5 h-3.5" style={{ color: accentColor }} />
-            <span>Study Session History</span>
-          </span>
-          <span className={`text-[10px] font-mono ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-            {pomodoroSessions.length} total
-          </span>
-        </div>
-
-        {pomodoroSessions.length === 0 ? (
-          <p className={`text-[11px] text-center py-3 ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-            Complete a focus session to record your study history.
-          </p>
-        ) : (
-          <div className="space-y-1.5 max-h-48 overflow-y-auto">
-            {pomodoroSessions.slice(0, 15).map((s) => (
-              <div
-                key={s.id}
-                className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 ${
-                  isDark ? 'bg-[#17191C] border-[#24272B]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className={`text-[11px] font-semibold truncate ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-                    {s.focusTitle ? `${s.focusTitle} • ` : ''}
-                    {s.subjectName || 'General Study'}
-                    {s.chapterTitle ? ` › ${s.chapterTitle}` : ''}
-                  </div>
-                  <div className={`text-[9px] ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                    {formatTimeAgo(s.endedAt)} • {s.plannedMinutes}m target
-                  </div>
-                </div>
-                <span
-                  className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0"
-                  style={{
-                    backgroundColor: `${accentColor}16`,
-                    color: accentColor,
-                  }}
-                >
-                  {s.actualMinutes}m
-                </span>
-              </div>
-            ))}
+            </SelectField>
           </div>
         )}
       </div>
+
+      <h2 className="mt-7 text-base font-extrabold tracking-tight">
+        Today: {todayStats.minutes} min, {todayStats.count} {todayStats.count === 1 ? 'round' : 'rounds'}
+      </h2>
+      {pomodoroSessions.length > 0 && (
+        <ul className="mt-2 divide-y divide-line">
+          {pomodoroSessions.slice(0, 15).map((s) => (
+            <li key={s.id} className="py-2.5 flex items-center justify-between gap-3">
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold truncate">
+                  {[s.focusTitle, s.subjectName, s.chapterTitle].filter(Boolean).join(', ') || 'Focus round'}
+                </span>
+                <span className="block text-xs text-faint">{formatTimeAgo(s.endedAt)}</span>
+              </span>
+              <span
+                className="text-sm font-bold text-accent whitespace-nowrap"
+                title={`Planned ${s.plannedMinutes} min`}
+              >
+                {s.actualMinutes} min
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 };

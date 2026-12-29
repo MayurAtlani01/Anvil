@@ -1,226 +1,178 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Tag, Calendar, ExternalLink, Sparkles, BookOpen } from 'lucide-react';
+import { Layers, Plus, Trash2 } from 'lucide-react';
 import { Note } from '@/types';
 import { useNotesStore } from '@/store/useNotesStore';
 import { useFlashcardsStore } from '@/store/useFlashcardsStore';
+import { useReadingStore } from '@/store/useReadingStore';
 import { useToastStore } from '@/store/useToastStore';
 import { formatDate, truncate } from '@/utils/cn';
 import { urlsMatchExact } from '@/utils/urlSafety';
-import { EmptyState } from './EmptyState';
-import { Modal } from './Modal';
-import { cn } from '@/utils/cn';
 import { pageUrl } from '@/config/pageUrl';
+import { Button, Card, Chips, Empty, IconButton, TextArea, TextField } from '@/panel/ui';
+import { Modal } from './Modal';
 
 interface NotesProps {
   currentUrl?: string;
-  className?: string;
+  searchQuery?: string;
 }
 
-export const Notes: React.FC<NotesProps> = ({ currentUrl, className }) => {
-  const { notes, createNote, deleteNote, updateNote } = useNotesStore();
+export const Notes: React.FC<NotesProps> = ({ currentUrl, searchQuery = '' }) => {
+  const { notes, createNote, deleteNote } = useNotesStore();
   const { createFlashcard } = useFlashcardsStore();
   const { addToast } = useToastStore();
 
   const [isCreating, setIsCreating] = useState(false);
-  const [filterScope, setFilterScope] = useState<'current' | 'all'>('current');
-  const [noteContent, setNoteContent] = useState('');
-  const [noteTags, setNoteTags] = useState('Study, Concept');
-  const [selectedColor, setSelectedColor] = useState('#eef2ff');
+  const [isSaving, setIsSaving] = useState(false);
+  const [scope, setScope] = useState<'current' | 'all'>('all');
+  const [content, setContent] = useState('');
+  const [tags, setTags] = useState('');
 
-  const displayNotes =
-    filterScope === 'current' && currentUrl
-      ? notes.filter((n) => urlsMatchExact(n.url, currentUrl))
-      : notes;
+  const onThisPage = notes.filter((n) => currentUrl && urlsMatchExact(n.url, currentUrl));
+  const q = searchQuery.toLowerCase();
+  const shown = (scope === 'current' ? onThisPage : notes).filter(
+    (n) =>
+      !q ||
+      [n.content, n.selectionText, n.pageTitle, ...n.tags].some((text) =>
+        (text || '').toLowerCase().includes(q),
+      ),
+  );
 
-  const handleSaveNote = async () => {
-    if (!noteContent.trim()) return;
+  const attempt = async (action: () => Promise<unknown>, done: string, failed: string) => {
+    try {
+      await action();
+      addToast({ type: 'success', message: done });
+      return true;
+    } catch {
+      addToast({ type: 'error', message: failed });
+      return false;
+    }
+  };
 
-    await createNote({
-      url: pageUrl(currentUrl || undefined),
-      pageTitle: document.title || 'Page Notes',
-      content: noteContent.trim(),
-      tags: noteTags
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean),
-      color: selectedColor,
-    });
-
-    addToast({ type: 'success', message: 'Note saved' });
-    setNoteContent('');
+  const handleSave = async () => {
+    if (!content.trim() || isSaving) return;
+    setIsSaving(true);
+    const saved = await attempt(
+      () =>
+        createNote({
+          url: pageUrl(currentUrl || undefined),
+          pageTitle: useReadingStore.getState().pageTitle || 'My note',
+          content: content.trim(),
+          tags: tags
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean),
+        }),
+      'Note saved',
+      'Could not save the note. Try again.',
+    );
+    setIsSaving(false);
+    if (!saved) return;
+    setContent('');
+    setTags('');
     setIsCreating(false);
   };
 
-  const handleCreateFlashcardFromNote = async (note: Note) => {
-    await createFlashcard({
-      front: note.selectionText || `Key insight from: ${note.pageTitle || 'Study Note'}`,
-      back: note.content,
-      sourceMode: 'reading',
-      contentType: 'note',
-    });
-    addToast({ type: 'success', message: 'Turned note into flashcard' });
-  };
-
-  const colors = ['#eef2ff', '#fef3c7', '#ecfdf5', '#fdf2f8', '#f4f4f5'];
+  const handleMakeCard = (note: Note) =>
+    attempt(
+      () =>
+        createFlashcard({
+          front: note.selectionText || `Key idea from: ${note.pageTitle || 'my note'}`,
+          back: note.content,
+          sourceMode: 'reading',
+          contentType: 'note',
+        }),
+      'Flashcard saved',
+      'Could not save the flashcard. Try again.',
+    );
 
   return (
-    <div className={cn('space-y-3', className)}>
-      {/* Scope filter & New Note Button */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center p-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/60">
-          <button
-            type="button"
-            onClick={() => setFilterScope('current')}
-            className={cn(
-              'px-2 py-0.5 rounded text-2xs font-medium transition-colors',
-              filterScope === 'current'
-                ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-subtle'
-                : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
-            )}
-          >
-            Current Page ({notes.filter((n) => currentUrl && urlsMatchExact(n.url, currentUrl)).length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilterScope('all')}
-            className={cn(
-              'px-2 py-0.5 rounded text-2xs font-medium transition-colors',
-              filterScope === 'all'
-                ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-subtle'
-                : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
-            )}
-          >
-            All Notes ({notes.length})
-          </button>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setIsCreating(true)}
-          className="px-2.5 py-1 text-xs font-medium text-white bg-brand-600 hover:bg-brand-700 rounded-md shadow-subtle flex items-center gap-1 transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Add Note
-        </button>
+    <div>
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <Chips
+          label="Which notes"
+          options={[
+            { id: 'all', label: `All ${notes.length}` },
+            { id: 'current', label: `This page ${onThisPage.length}` },
+          ]}
+          value={scope}
+          onChange={setScope}
+        />
+        <Button kind="main" icon={Plus} className="h-9" onClick={() => setIsCreating(true)}>
+          Add
+        </Button>
       </div>
 
-      {/* Notes List */}
-      {displayNotes.length === 0 ? (
-        <EmptyState
-          title="No notes yet"
-          description="Annotate any text on the page or write down quick study notes here."
-          actionLabel="Create First Note"
-          onAction={() => setIsCreating(true)}
+      {shown.length === 0 ? (
+        <Empty
+          title={q ? 'Nothing found.' : 'No notes here yet.'}
+          hint={q ? undefined : 'Select text on a web page, then press Note.'}
         />
       ) : (
-        <div className="space-y-2">
-          {displayNotes.map((note) => (
-            <div
-              key={note.id}
-              className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-subtle space-y-2 group"
-            >
-              {note.selectionText && (
-                <div className="p-2 rounded bg-zinc-50 dark:bg-zinc-850 border-l-2 border-brand-500 text-2xs italic text-zinc-600 dark:text-zinc-300">
-                  "{truncate(note.selectionText, 140)}"
-                </div>
-              )}
-
-              <p className="text-xs text-zinc-800 dark:text-zinc-200 whitespace-pre-line leading-relaxed">
-                {note.content}
-              </p>
-
-              <div className="flex flex-wrap items-center justify-between gap-1 pt-2 border-t border-zinc-100 dark:border-zinc-800 text-2xs text-zinc-400">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="flex items-center gap-1">
-                    <Calendar className="w-3 h-3" />
-                    {formatDate(note.createdAt)}
+        <ul className="space-y-2.5">
+          {shown.map((note) => (
+            <li key={note.id}>
+              <Card>
+                {note.selectionText && (
+                  <blockquote className="mb-2 pl-3 border-l-2 border-accent text-xs text-soft">
+                    {truncate(note.selectionText, 140)}
+                  </blockquote>
+                )}
+                <p className="text-sm font-medium leading-relaxed text-ink whitespace-pre-line [overflow-wrap:anywhere]">
+                  {note.content}
+                </p>
+                <div className="flex items-center justify-between gap-2 mt-2 -mb-2 -mr-2">
+                  <p className="min-w-0 truncate text-xs text-faint">
+                    {[formatDate(note.createdAt), ...note.tags].join(' · ')}
+                  </p>
+                  <span className="flex shrink-0">
+                    <IconButton
+                      icon={Layers}
+                      label="Make flashcard"
+                      onClick={() => void handleMakeCard(note)}
+                    />
+                    <IconButton
+                      icon={Trash2}
+                      label="Delete note"
+                      onClick={() =>
+                        void attempt(
+                          () => deleteNote(note.id),
+                          'Note deleted',
+                          'Could not delete it. Try again.',
+                        )
+                      }
+                    />
                   </span>
-                  {note.tags.map((tag, i) => (
-                    <span
-                      key={i}
-                      className="px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400"
-                    >
-                      #{tag}
-                    </span>
-                  ))}
                 </div>
-
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <button
-                    type="button"
-                    onClick={() => handleCreateFlashcardFromNote(note)}
-                    title="Make Flashcard"
-                    className="p-1 rounded text-zinc-400 hover:text-brand-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteNote(note.id)}
-                    title="Delete Note"
-                    className="p-1 rounded text-zinc-400 hover:text-rose-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-            </div>
+              </Card>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
 
-      {/* Create Note Modal */}
       <Modal
         isOpen={isCreating}
         onClose={() => setIsCreating(false)}
-        title="Create Study Note"
-        description="Attach notes to this page or record personal explanations."
+        title="New note"
         footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setIsCreating(false)}
-              className="px-3 py-1.5 text-xs text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveNote}
-              disabled={!noteContent.trim()}
-              className="px-3 py-1.5 text-xs font-medium text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-40 rounded shadow-subtle"
-            >
-              Save Note
-            </button>
-          </>
+          <Button kind="main" wide disabled={!content.trim() || isSaving} onClick={() => void handleSave()}>
+            Save Note
+          </Button>
         }
       >
-        <div className="space-y-3 text-xs">
-          <div>
-            <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-              Note Content
-            </label>
-            <textarea
-              rows={4}
-              value={noteContent}
-              onChange={(e) => setNoteContent(e.target.value)}
-              placeholder="Write your study notes, insights, or formulas..."
-              className="w-full p-2.5 bg-zinc-50 dark:bg-zinc-850 border border-zinc-200 dark:border-zinc-700 rounded-md focus:ring-1 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-              Tags (comma separated)
-            </label>
-            <input
-              type="text"
-              value={noteTags}
-              onChange={(e) => setNoteTags(e.target.value)}
-              placeholder="DSA, System Design, GATE"
-              className="w-full p-2 bg-zinc-50 dark:bg-zinc-850 border border-zinc-200 dark:border-zinc-700 rounded-md focus:ring-1 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
+        <div className="space-y-4">
+          <TextArea
+            label="Note"
+            rows={5}
+            autoFocus
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+          />
+          <TextField
+            label="Tags, optional"
+            placeholder="Physics, Unit 2"
+            value={tags}
+            onChange={(e) => setTags(e.target.value)}
+          />
         </div>
       </Modal>
     </div>

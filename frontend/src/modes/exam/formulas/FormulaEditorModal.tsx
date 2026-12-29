@@ -1,22 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  Check,
-  FileCheck2,
-  Layers,
-  Plus,
-  Trash2,
-} from 'lucide-react';
+import { ImagePlus, Loader2, X } from 'lucide-react';
+import { Button, IconButton, fieldClass, labelClass } from '@/panel/ui';
 import { Modal } from '@/components/Modal';
-import {
-  DifficultyLevel,
-  ExtractedFormulaCandidate,
-  Formula,
-  SyllabusSubject,
-} from '@/types';
+import { DifficultyLevel, ExtractedFormulaCandidate, Formula, SyllabusSubject } from '@/types';
 import { extractFormulasFromText } from '../utils/contentExtractors';
 import { suggestSyllabusMatch } from '../utils/syllabusMatcher';
 import { SyllabusSuggestionBanner } from '../components/SyllabusSuggestionBanner';
+import { FormulaText } from '@/components/MathText';
+import { readFormulasFromFile } from '@/services/api/examAi';
+import { isLatex } from '@/utils/mathText';
 
 interface FormulaEditorModalProps {
   isOpen: boolean;
@@ -27,9 +19,6 @@ interface FormulaEditorModalProps {
     title?: string;
   } | null;
   syllabusSubjects: SyllabusSubject[];
-  isDark: boolean;
-  accentColor: string;
-  contrastText: string;
   onClose: () => void;
   onSubmit: (formula: Formula) => Promise<void>;
   onSaveMultiple?: (formulas: Formula[]) => Promise<void>;
@@ -41,9 +30,6 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
   initialFormula,
   prefillCapture,
   syllabusSubjects,
-  isDark,
-  accentColor,
-  contrastText,
   onClose,
   onSubmit,
   onSaveMultiple,
@@ -67,6 +53,9 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
   const [activeCandidateId, setActiveCandidateId] = useState<string | null>(null);
   const [noFormulaNotice, setNoFormulaNotice] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isReading, setIsReading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const readRun = useRef(0);
   const subjectsRef = useRef(syllabusSubjects);
   subjectsRef.current = syllabusSubjects;
 
@@ -75,7 +64,7 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
       prefillCapture && !initialFormula
         ? suggestSyllabusMatch(syllabusSubjects, prefillCapture)
         : { confidence: 'none' as const },
-    [syllabusSubjects, prefillCapture, initialFormula]
+    [syllabusSubjects, prefillCapture, initialFormula],
   );
 
   const applyCandidateToFields = (candidate: ExtractedFormulaCandidate) => {
@@ -87,11 +76,51 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
     setVariables(
       candidate.variables.length > 0
         ? candidate.variables.map((v) => ({ ...v }))
-        : [{ symbol: '', meaning: '' }]
+        : [{ symbol: '', meaning: '' }],
     );
   };
 
+  const readFile = async (file: File) => {
+    const run = ++readRun.current;
+    setIsReading(true);
+    setNoFormulaNotice(null);
+    try {
+      const found = await readFormulasFromFile(file);
+      if (run !== readRun.current) return;
+      if (found.length === 0) {
+        setNoFormulaNotice('No formula found in this file.');
+        return;
+      }
+      const candidates = found.map((f, idx) => ({
+        id: `file_${run}_${idx}`,
+        name: f.name,
+        expression: f.formula,
+        variables: f.variables,
+        explanation: f.explanation,
+        example: '',
+      }));
+      setExtractedCandidates(candidates);
+      setSelectedCandidateIds(new Set(candidates.map((c) => c.id)));
+      applyCandidateToFields(candidates[0]);
+    } catch (err) {
+      if (run === readRun.current) {
+        setNoFormulaNotice(err instanceof Error ? err.message : 'This file could not be read.');
+      }
+    } finally {
+      if (run === readRun.current) setIsReading(false);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const photo = Array.from(e.clipboardData.files).find((f) => f.type.startsWith('image/'));
+    if (!photo || initialFormula || isReading) return;
+    e.preventDefault();
+    void readFile(photo);
+  };
+
   useEffect(() => {
+    readRun.current++;
+    setIsReading(false);
     if (!isOpen) return;
     setIsSaving(false);
     setNoFormulaNotice(null);
@@ -113,7 +142,7 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
       setVariables(
         initialFormula.variables && initialFormula.variables.length > 0
           ? initialFormula.variables.map((v) => ({ ...v }))
-          : [{ symbol: '', meaning: '' }]
+          : [{ symbol: '', meaning: '' }],
       );
       return;
     }
@@ -143,7 +172,7 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
       } else {
         setNoFormulaNotice(
           result.reason ||
-            'No identifiable formula found in selection. You can enter one manually or save as a Revision Note.'
+            'No identifiable formula found in selection. You can enter one manually or save as a Revision Note.',
         );
         setName(prefillCapture.title ? prefillCapture.title.slice(0, 60) : '');
         setExpression('');
@@ -193,19 +222,14 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
   };
 
   const handleUpdateVariable = (idx: number, field: 'symbol' | 'meaning', value: string) => {
-    setVariables((prev) =>
-      prev.map((v, i) => (i === idx ? { ...v, [field]: value } : v))
-    );
+    setVariables((prev) => prev.map((v, i) => (i === idx ? { ...v, [field]: value } : v)));
   };
 
   const handleRemoveVariable = (idx: number) => {
     setVariables((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const buildFormulaRecord = (
-    override?: ExtractedFormulaCandidate,
-    offset = 0
-  ): Formula => {
+  const buildFormulaRecord = (override?: ExtractedFormulaCandidate, offset = 0): Formula => {
     const cleanedVariables = (override ? override.variables : variables)
       .map((v) => ({ symbol: v.symbol.trim(), meaning: v.meaning.trim() }))
       .filter((v) => v.symbol.length > 0 && v.meaning.length > 0);
@@ -215,12 +239,8 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
       .map((t) => t.trim())
       .filter(Boolean);
 
-    const resolvedSubject =
-      selectedSyllabusSubject?.name || subject.trim() || 'General';
-    const resolvedTopic =
-      topic.trim() ||
-      availableChapters.find((c) => c.id === chapterId)?.title ||
-      'Core';
+    const resolvedSubject = selectedSyllabusSubject?.name || subject.trim() || 'General';
+    const resolvedTopic = topic.trim() || availableChapters.find((c) => c.id === chapterId)?.title || 'Core';
 
     const now = new Date().toISOString();
     return {
@@ -263,9 +283,7 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
     setIsSaving(true);
     try {
       const batch = chosen.map((c, idx) =>
-        c.id === activeCandidateId
-          ? buildFormulaRecord(undefined, idx)
-          : buildFormulaRecord(c, idx)
+        c.id === activeCandidateId ? buildFormulaRecord(undefined, idx) : buildFormulaRecord(c, idx),
       );
       await onSaveMultiple(batch);
       onClose();
@@ -274,124 +292,85 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
     }
   };
 
-  const inputClass = `w-full p-2 rounded-md text-xs focus:outline-none border ${
-    isDark
-      ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'
-      : 'bg-[#FFFFFF] border-[#D1D5DB] text-[#111827] placeholder:text-[#9CA3AF]'
-  }`;
-
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={
-        initialFormula
-          ? 'Edit Formula'
-          : prefillCapture
-          ? 'Extract & Preview Formula'
-          : 'Add Personal Formula'
-      }
-      description={
-        prefillCapture
-          ? 'Detected expression and context from your webpage selection.'
-          : 'Store expressions, variable meanings, and worked examples.'
-      }
+      title={initialFormula ? 'Edit formula' : 'Add formula'}
       footer={
         <>
-          <button
-            type="button"
-            onClick={onClose}
-            className={`px-3 py-1.5 text-xs rounded cursor-pointer ${
-              isDark ? 'text-[#A7A9AD] hover:bg-[#17191C]' : 'text-[#6B7280] hover:bg-[#F3F4F6]'
-            }`}
-          >
-            Cancel
-          </button>
-
           {extractedCandidates.length > 1 && onSaveMultiple && selectedCandidateIds.size > 1 && (
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={handleSaveAllChecked}
-              className={`px-3 py-1.5 text-xs font-bold rounded border flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
-                isDark
-                  ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] hover:bg-[#1E2126]'
-                  : 'bg-[#FFFFFF] border-[#D1D5DB] text-[#111827] hover:bg-[#F3F4F6]'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Save {selectedCandidateIds.size} Selected</span>
-            </button>
+            <Button disabled={isSaving} onClick={handleSaveAllChecked}>
+              Save {selectedCandidateIds.size}
+            </Button>
           )}
 
-          <button
+          <Button
+            kind="main"
+            className="flex-1"
             type="submit"
             form="anvil-exam-formula-form"
             disabled={isSaving || !name.trim() || !expression.trim()}
-            style={{ backgroundColor: accentColor, color: contrastText }}
-            className="px-3.5 py-1.5 text-xs font-bold disabled:opacity-50 rounded shadow-subtle flex items-center gap-1 cursor-pointer"
           >
-            <Check className="w-3.5 h-3.5" />
-            <span>{initialFormula ? 'Save Changes' : 'Save Formula'}</span>
-          </button>
+            Save
+          </Button>
         </>
       }
     >
-      <form id="anvil-exam-formula-form" onSubmit={handleSave} className="space-y-3 text-xs">
+      <form id="anvil-exam-formula-form" onSubmit={handleSave} onPaste={handlePaste} className="space-y-4">
+        {!initialFormula && (
+          <>
+            <Button
+              className="w-full"
+              icon={isReading ? Loader2 : ImagePlus}
+              disabled={isReading}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {isReading ? 'Reading...' : 'From Photo or PDF'}
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              aria-label="Photo or PDF with formulas"
+              accept="image/png,image/jpeg,image/webp,application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void readFile(file);
+              }}
+            />
+          </>
+        )}
         {/* No Identifiable Formula Warning + Revision Note Fallback */}
         {noFormulaNotice && (
-          <div className="p-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 space-y-2">
-            <div className="flex items-start gap-2 text-[11px] text-amber-300">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{noFormulaNotice}</span>
-            </div>
+          <div className="rounded-xl bg-raised p-4 space-y-3">
+            <p className="text-sm">{noFormulaNotice}</p>
             {prefillCapture && onSaveAsNoteFallback && (
-              <button
-                type="button"
+              <Button
                 onClick={() => {
                   onClose();
                   onSaveAsNoteFallback(prefillCapture);
                 }}
-                style={{
-                  backgroundColor: `${accentColor}20`,
-                  borderColor: `${accentColor}45`,
-                  color: accentColor,
-                }}
-                className="w-full py-1.5 px-2.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <FileCheck2 className="w-3.5 h-3.5" />
-                <span>Save Selection as Revision Note Instead</span>
-              </button>
+                Save as Note
+              </Button>
             )}
           </div>
         )}
 
         {/* Multiple Formulas Detected Selector */}
         {extractedCandidates.length > 1 && (
-          <div
-            className={`p-2.5 rounded-xl border space-y-1.5 ${
-              isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-            }`}
-          >
-            <div className="text-[10px] font-bold uppercase tracking-wide" style={{ color: accentColor }}>
-              {extractedCandidates.length} Formulas Detected — Select to Edit or Batch Save
-            </div>
-            <div className="space-y-1 max-h-28 overflow-y-auto">
+          <div>
+            <p className="mb-2 text-sm font-bold">{extractedCandidates.length} formulas found</p>
+            <div className="space-y-1.5 max-h-60 overflow-y-auto">
               {extractedCandidates.map((cand) => {
                 const checked = selectedCandidateIds.has(cand.id);
                 const isActive = activeCandidateId === cand.id;
                 return (
                   <div
                     key={cand.id}
-                    className={`flex items-center gap-2 p-1.5 rounded-lg border text-[11px] ${
-                      isActive
-                        ? isDark
-                          ? 'bg-[#17191C] border-[#40454C]'
-                          : 'bg-[#FFFFFF] border-[#9CA3AF]'
-                        : isDark
-                        ? 'border-[#202327]'
-                        : 'border-[#E5E7EB]'
-                    }`}
+                    className={`flex items-center gap-3 px-3 py-2.5 rounded-lg border text-sm ${isActive ? 'border-accent' : 'border-line'}`}
                   >
                     <input
                       type="checkbox"
@@ -404,15 +383,15 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
                           return next;
                         });
                       }}
-                      className="cursor-pointer shrink-0"
+                      className="w-4 h-4 accent-accent shrink-0"
                     />
                     <button
                       type="button"
                       onClick={() => applyCandidateToFields(cand)}
-                      className="flex-1 text-left min-w-0 truncate font-mono cursor-pointer"
+                      className="flex-1 text-left min-w-0 overflow-hidden"
                     >
-                      {cand.name ? `${cand.name}: ` : ''}
-                      {cand.expression}
+                      {cand.name && <span className="block font-bold">{cand.name}</span>}
+                      <FormulaText formula={cand.expression} />
                     </button>
                   </div>
                 );
@@ -426,63 +405,53 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
           suggestion={syllabusSuggestion}
           currentSubjectId={subjectId}
           currentChapterId={chapterId}
-          isDark={isDark}
-          accentColor={accentColor}
           onApply={(sid, cid) => {
             handleSubjectSelect(sid);
             if (cid) {
               setChapterId(cid);
-              const ch = syllabusSubjects
-                .find((s) => s.id === sid)
-                ?.chapters.find((c) => c.id === cid);
+              const ch = syllabusSubjects.find((s) => s.id === sid)?.chapters.find((c) => c.id === cid);
               if (ch && !topic.trim()) setTopic(ch.title);
             }
           }}
         />
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Formula Title *
-          </label>
+        <label className={labelClass}>
+          Name
           <input
             type="text"
             autoFocus={!prefillCapture}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Bayes' Theorem"
-            className={inputClass}
+            className={fieldClass}
           />
-        </div>
+        </label>
 
-        {/* Syllabus Subject & Chapter Link */}
+        {/* From syllabus & Chapter Link */}
         {syllabusSubjects.length > 0 && (
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                Syllabus Subject
-              </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className={labelClass}>
+              From syllabus
               <select
                 value={subjectId}
                 onChange={(e) => handleSubjectSelect(e.target.value)}
-                className={inputClass}
+                className={fieldClass}
               >
-                <option value="">Custom / Unlinked</option>
+                <option value="">None</option>
                 {syllabusSubjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
                   </option>
                 ))}
               </select>
-            </div>
-            <div>
-              <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                Syllabus Chapter
-              </label>
+            </label>
+            <label className={labelClass}>
+              Chapter
               <select
                 value={chapterId}
                 disabled={!subjectId}
                 onChange={(e) => handleChapterSelect(e.target.value)}
-                className={`${inputClass} disabled:opacity-50`}
+                className={fieldClass}
               >
                 <option value="">None</option>
                 {availableChapters.map((ch) => (
@@ -491,64 +460,55 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
                   </option>
                 ))}
               </select>
-            </div>
+            </label>
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Subject Name
-            </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelClass}>
+            Subject
             <input
               type="text"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="e.g. Probability"
-              className={inputClass}
+              className={fieldClass}
             />
-          </div>
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Topic
-            </label>
+          </label>
+          <label className={labelClass}>
+            Topic
             <input
               type="text"
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder="e.g. Conditional Probability"
-              className={inputClass}
+              className={fieldClass}
             />
-          </div>
+          </label>
         </div>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Mathematical Expression *
-          </label>
-          <input
-            type="text"
+        <label className={labelClass}>
+          Formula
+          <textarea
+            rows={2}
             value={expression}
             onChange={(e) => setExpression(e.target.value)}
             placeholder="e.g. P(A|B) = [P(B|A) * P(A)] / P(B)"
-            className={`${inputClass} font-mono`}
+            className={`${fieldClass} font-mono`}
           />
-        </div>
+        </label>
+        {isLatex(expression) && (
+          <div className="!mt-2 px-4 py-2 rounded-xl bg-raised text-accent">
+            <FormulaText formula={expression} />
+          </div>
+        )}
 
         {/* Variable Explanations */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <label className={`text-[11px] font-semibold ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Variables & Symbols
-            </label>
-            <button
-              type="button"
-              onClick={handleAddVariable}
-              style={{ color: accentColor }}
-              className="text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
-            >
-              <Plus className="w-3 h-3" />
-              <span>Add Variable</span>
+            <span className={labelClass}>Symbols</span>
+            <button type="button" onClick={handleAddVariable} className="text-sm font-bold text-accent">
+              Add
             </button>
           </div>
 
@@ -559,82 +519,72 @@ export const FormulaEditorModal: React.FC<FormulaEditorModalProps> = ({
                   type="text"
                   value={v.symbol}
                   onChange={(e) => handleUpdateVariable(idx, 'symbol', e.target.value)}
-                  placeholder="Symbol (e.g. P(A))"
-                  className={`${inputClass} w-28 font-mono`}
+                  aria-label="Symbol"
+                  placeholder="x"
+                  className={`${fieldClass} !w-24 shrink-0 font-mono`}
                 />
                 <input
                   type="text"
                   value={v.meaning}
                   onChange={(e) => handleUpdateVariable(idx, 'meaning', e.target.value)}
-                  placeholder="Meaning (e.g. Prior probability of A)"
-                  className={inputClass}
+                  aria-label="Meaning"
+                  placeholder="meaning"
+                  className={fieldClass}
                 />
-                <button
-                  type="button"
+                <IconButton
+                  icon={X}
+                  label="Remove"
+                  className="mt-1.5 -mr-2"
                   onClick={() => handleRemoveVariable(idx)}
-                  className="p-1 text-[#73767C] hover:text-rose-500 cursor-pointer shrink-0"
-                  title="Remove variable"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                />
               </div>
             ))}
           </div>
         </div>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Conceptual Explanation
-          </label>
+        <label className={labelClass}>
+          What it means
           <textarea
             rows={2}
             value={explanation}
             onChange={(e) => setExplanation(e.target.value)}
-            placeholder="When to apply this formula and key intuition..."
-            className={`${inputClass} resize-none`}
+            className={`${fieldClass} resize-none`}
           />
-        </div>
+        </label>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Worked Example
-          </label>
+        <label className={labelClass}>
+          Example
           <textarea
             rows={2}
             value={example}
             onChange={(e) => setExample(e.target.value)}
-            placeholder="Step-by-step numerical or conceptual example..."
-            className={`${inputClass} resize-none`}
+            className={`${fieldClass} resize-none`}
           />
-        </div>
+        </label>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Difficulty
-            </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelClass}>
+            Difficulty
             <select
               value={difficulty}
               onChange={(e) => setDifficulty(e.target.value as DifficultyLevel)}
-              className={inputClass}
+              className={fieldClass}
             >
               <option value="easy">Easy</option>
               <option value="medium">Medium</option>
               <option value="hard">Hard</option>
             </select>
-          </div>
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Tags (comma-separated)
-            </label>
+          </label>
+          <label className={labelClass}>
+            Tags
             <input
               type="text"
               value={tagsInput}
               onChange={(e) => setTagsInput(e.target.value)}
               placeholder="exam, high-yield"
-              className={inputClass}
+              className={fieldClass}
             />
-          </div>
+          </label>
         </div>
       </form>
     </Modal>

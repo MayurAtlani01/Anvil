@@ -137,7 +137,7 @@ describe('API requests', () => {
 
   it('allows the exam AI helpers when signed out', async () => {
     refresh = access = null;
-    for (const path of ['revision-notes/generate', 'quiz/generate', 'pyq-patterns/analyze', 'pyq-patterns/extract-pdf?source_doc_id=1']) {
+    for (const path of ['revision-notes/generate', 'quiz/generate', 'formulas/read', 'pyq-patterns/analyze', 'pyq-patterns/extract-pdf?source_doc_id=1']) {
       expect((await build().request(`/api/exam/${path}`, { method: 'POST', body: '{}' })).success).toBe(true);
     }
     expect((await build().request('/api/exam/revision-notes', { method: 'POST', body: '{}' })).success).toBe(false);

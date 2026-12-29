@@ -1,21 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  Check,
-  Loader2,
-  Play,
-  Plus,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
+import { Button, IconButton, fieldClass, labelClass } from '@/panel/ui';
 import { Modal } from '@/components/Modal';
-import {
-  DifficultyLevel,
-  ExamQuiz,
-  ExamQuizQuestion,
-  ExamQuizQuestionType,
-  SyllabusSubject,
-} from '@/types';
+import { DifficultyLevel, ExamQuiz, ExamQuizQuestion, ExamQuizQuestionType, SyllabusSubject } from '@/types';
 import { ExamAIError, generateExamQuiz } from '@/services/api/examAi';
 import { suggestSyllabusMatch } from '../utils/syllabusMatcher';
 import { SyllabusSuggestionBanner } from '../components/SyllabusSuggestionBanner';
@@ -29,9 +16,6 @@ interface QuizBuilderModalProps {
     title?: string;
   } | null;
   syllabusSubjects: SyllabusSubject[];
-  isDark: boolean;
-  accentColor: string;
-  contrastText: string;
   onClose: () => void;
   onSave: (quiz: ExamQuiz, startImmediately?: boolean) => Promise<void>;
 }
@@ -41,9 +25,6 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
   initialQuiz,
   prefillCapture,
   syllabusSubjects,
-  isDark,
-  accentColor,
-  contrastText,
   onClose,
   onSave,
 }) => {
@@ -71,7 +52,7 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
       prefillCapture && !initialQuiz
         ? suggestSyllabusMatch(syllabusSubjects, prefillCapture)
         : { confidence: 'none' as const },
-    [syllabusSubjects, prefillCapture, initialQuiz]
+    [syllabusSubjects, prefillCapture, initialQuiz],
   );
 
   const runGeneration = useCallback(
@@ -81,7 +62,7 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
       qDiff: DifficultyLevel,
       qType: ExamQuizQuestionType,
       subName?: string,
-      chTitle?: string
+      chTitle?: string,
     ) => {
       const trimmed = rawText.trim();
       if (trimmed.length < 30) {
@@ -116,14 +97,14 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
           err instanceof ExamAIError
             ? err.message
             : err instanceof Error
-            ? err.message
-            : 'Failed to generate quiz questions.';
+              ? err.message
+              : 'Failed to generate quiz questions.';
         setAiError(msg);
       } finally {
         setIsGenerating(false);
       }
     },
-    []
+    [],
   );
 
   useEffect(() => {
@@ -170,14 +151,7 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
       const triggerKey = `${capturedText.slice(0, 40)}_${prefillCapture?.url || ''}`;
       if (capturedText.trim().length >= 30 && autoTriggeredKeyRef.current !== triggerKey) {
         autoTriggeredKeyRef.current = triggerKey;
-        runGeneration(
-          capturedText,
-          5,
-          'medium',
-          'mcq',
-          appliedSubjectName,
-          appliedChapterTitle
-        );
+        runGeneration(capturedText, 5, 'medium', 'mcq', appliedSubjectName, appliedChapterTitle);
       }
     }
   }, [isOpen, initialQuiz, prefillCapture, runGeneration]);
@@ -193,7 +167,7 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
       difficulty,
       questionType,
       selectedSubject?.name,
-      selectedChapter?.title
+      selectedChapter?.title,
     );
   };
 
@@ -212,13 +186,8 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
     ]);
   };
 
-  const handleUpdateQuestion = (
-    idx: number,
-    patch: Partial<ExamQuizQuestion>
-  ) => {
-    setQuestions((prev) =>
-      prev.map((q, i) => (i === idx ? { ...q, ...patch } : q))
-    );
+  const handleUpdateQuestion = (idx: number, patch: Partial<ExamQuizQuestion>) => {
+    setQuestions((prev) => prev.map((q, i) => (i === idx ? { ...q, ...patch } : q)));
   };
 
   const handleUpdateOption = (qIdx: number, optIdx: number, value: string) => {
@@ -228,7 +197,7 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
         const nextOpts = [...q.options];
         nextOpts[optIdx] = value;
         return { ...q, options: nextOpts };
-      })
+      }),
     );
   };
 
@@ -242,9 +211,7 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
         const opts = q.options.map((o) => o.trim()).filter(Boolean);
         if (!q.questionText.trim() || opts.length < 2) return null;
         const safeIdx =
-          q.correctOptionIndex >= 0 && q.correctOptionIndex < opts.length
-            ? q.correctOptionIndex
-            : 0;
+          q.correctOptionIndex >= 0 && q.correctOptionIndex < opts.length ? q.correctOptionIndex : 0;
         return {
           ...q,
           questionText: q.questionText.trim(),
@@ -279,152 +246,93 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
 
   const canSave = Boolean(buildValidQuiz()) && !isSaving;
 
-  const inputClass = `w-full p-2 rounded-md text-xs focus:outline-none border ${
-    isDark
-      ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'
-      : 'bg-[#FFFFFF] border-[#D1D5DB] text-[#111827] placeholder:text-[#9CA3AF]'
-  }`;
+  const save = async (startNow: boolean) => {
+    const quiz = buildValidQuiz();
+    if (!quiz) return;
+    setIsSaving(true);
+    try {
+      await onSave(quiz, startNow);
+      onClose();
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={initialQuiz ? 'Edit Quiz' : 'Quiz Generator & Builder'}
-      description="Configure, generate, preview, and edit multiple-choice questions before saving."
+      title={initialQuiz ? 'Edit quiz' : 'Make a quiz'}
       footer={
         <>
-          <button
-            type="button"
-            onClick={onClose}
-            className={`px-3 py-1.5 text-xs rounded cursor-pointer ${
-              isDark ? 'text-[#A7A9AD] hover:bg-[#17191C]' : 'text-[#6B7280] hover:bg-[#F3F4F6]'
-            }`}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!canSave}
-            onClick={async () => {
-              const quiz = buildValidQuiz();
-              if (!quiz) return;
-              setIsSaving(true);
-              try {
-                await onSave(quiz, false);
-                onClose();
-              } finally {
-                setIsSaving(false);
-              }
-            }}
-            className={`px-3 py-1.5 text-xs font-bold rounded border cursor-pointer disabled:opacity-50 ${
-              isDark
-                ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] hover:bg-[#1D2024]'
-                : 'bg-[#FFFFFF] border-[#D1D5DB] text-[#111827] hover:bg-[#F3F4F6]'
-            }`}
-          >
-            <span className="inline-flex items-center gap-1">
-              <Check className="w-3.5 h-3.5" />
-              <span>Save Quiz</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            disabled={!canSave}
-            onClick={async () => {
-              const quiz = buildValidQuiz();
-              if (!quiz) return;
-              setIsSaving(true);
-              try {
-                await onSave(quiz, true);
-                onClose();
-              } finally {
-                setIsSaving(false);
-              }
-            }}
-            style={{ backgroundColor: accentColor, color: contrastText }}
-            className="px-3.5 py-1.5 text-xs font-bold disabled:opacity-50 rounded shadow-subtle flex items-center gap-1 cursor-pointer"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            <span>Save & Start</span>
-          </button>
+          <Button disabled={!canSave} onClick={() => save(false)}>
+            Save
+          </Button>
+          <Button kind="main" className="flex-1" disabled={!canSave} onClick={() => save(true)}>
+            Save and Start
+          </Button>
         </>
       }
     >
-      <div className="space-y-3 text-xs">
+      <div className="space-y-4">
         {/* Source Text + AI Config (for new quiz or regenerating) */}
         {!initialQuiz && (
-          <div
-            className={`p-2.5 rounded-xl border space-y-2.5 ${
-              isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <label className={`text-[10px] font-bold uppercase ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                Source Content
-              </label>
-              <span className={`text-[9px] font-mono ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                {sourceText.trim().length}/15000
-              </span>
-            </div>
-
-            <textarea
-              rows={3}
-              value={sourceText}
-              onChange={(e) => setSourceText(e.target.value)}
-              placeholder="Paste or review selected webpage text (min 30 characters)..."
-              className={`${inputClass} resize-y`}
-            />
+          <div className="space-y-3 pb-4 border-b border-line">
+            <label className={labelClass}>
+              Text for AI
+              <textarea
+                rows={3}
+                value={sourceText}
+                onChange={(e) => setSourceText(e.target.value)}
+                className={`${fieldClass} resize-y`}
+              />
+              {sourceText.trim().length > 14000 && (
+                <span className="font-medium text-faint">{sourceText.trim().length} of 15000 letters</span>
+              )}
+            </label>
 
             <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className={`block text-[10px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                  Count (1–15)
-                </label>
+              <label className={labelClass}>
+                How many
                 <input
                   type="number"
                   min={1}
                   max={15}
                   value={count}
                   onChange={(e) => setCount(Math.min(15, Math.max(1, Number(e.target.value) || 5)))}
-                  className={inputClass}
+                  className={fieldClass}
                 />
-              </div>
-              <div>
-                <label className={`block text-[10px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                  Type
-                </label>
+              </label>
+              <label className={labelClass}>
+                Type
                 <select
                   value={questionType}
                   onChange={(e) => setQuestionType(e.target.value as ExamQuizQuestionType)}
-                  className={inputClass}
+                  className={fieldClass}
                 >
-                  <option value="mcq">MCQ (4 opts)</option>
-                  <option value="true_false">True / False</option>
+                  <option value="mcq">4 options</option>
+                  <option value="true_false">True or false</option>
                   <option value="mixed">Mixed</option>
                 </select>
-              </div>
-              <div>
-                <label className={`block text-[10px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                  Difficulty
-                </label>
+              </label>
+              <label className={labelClass}>
+                Difficulty
                 <select
                   value={difficulty}
                   onChange={(e) => setDifficulty(e.target.value as DifficultyLevel)}
-                  className={inputClass}
+                  className={fieldClass}
                 >
                   <option value="easy">Easy</option>
                   <option value="medium">Medium</option>
                   <option value="hard">Hard</option>
                 </select>
-              </div>
+              </label>
             </div>
 
             <SyllabusSuggestionBanner
               suggestion={syllabusSuggestion}
               currentSubjectId={subjectId}
               currentChapterId={chapterId}
-              isDark={isDark}
-              accentColor={accentColor}
               onApply={(sid, cid) => {
                 setSubjectId(sid);
                 setChapterId(cid || '');
@@ -432,65 +340,46 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
             />
 
             {aiError && (
-              <div className="p-2 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-400 text-[11px] flex items-start gap-1.5">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{aiError}</span>
-              </div>
+              <p role="alert" className="text-sm text-rose-500">
+                {aiError}
+              </p>
             )}
 
-            <button
-              type="button"
+            <Button
+              kind="main"
+              className="w-full"
+              icon={Sparkles}
               disabled={isGenerating || sourceText.trim().length < 30}
               onClick={handleGenerate}
-              style={{
-                backgroundColor: `${accentColor}18`,
-                borderColor: `${accentColor}45`,
-                color: accentColor,
-              }}
-              className="w-full py-1.5 px-3 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Generating Quiz Questions...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>{questions.length > 0 ? 'Regenerate Quiz with AI' : 'Generate Quiz with AI'}</span>
-                </>
-              )}
-            </button>
+              {isGenerating ? 'Writing…' : questions.length > 0 ? 'Write Again' : 'Make Questions'}
+            </Button>
           </div>
         )}
 
         {/* Quiz Metadata */}
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Quiz Title *
-          </label>
+        <label className={labelClass}>
+          Title
           <input
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g. Operating Systems: Virtual Memory Quiz"
-            className={inputClass}
+            className={fieldClass}
           />
-        </div>
+        </label>
 
         {syllabusSubjects.length > 0 && (
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                Syllabus Subject
-              </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className={labelClass}>
+              Subject
               <select
                 value={subjectId}
                 onChange={(e) => {
                   setSubjectId(e.target.value);
                   setChapterId('');
                 }}
-                className={inputClass}
+                className={fieldClass}
               >
                 <option value="">General</option>
                 {syllabusSubjects.map((s) => (
@@ -499,16 +388,14 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
                   </option>
                 ))}
               </select>
-            </div>
-            <div>
-              <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                Syllabus Chapter
-              </label>
+            </label>
+            <label className={labelClass}>
+              Chapter
               <select
                 value={chapterId}
                 disabled={!subjectId || availableChapters.length === 0}
                 onChange={(e) => setChapterId(e.target.value)}
-                className={`${inputClass} disabled:opacity-50`}
+                className={fieldClass}
               >
                 <option value="">None</option>
                 {availableChapters.map((ch) => (
@@ -517,85 +404,42 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
                   </option>
                 ))}
               </select>
-            </div>
+            </label>
           </div>
         )}
 
         {/* Editable Question Preview */}
         <div className="space-y-2 pt-1">
           <div className="flex items-center justify-between">
-            <span className={`text-[11px] font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-              Questions Preview & Editor ({questions.length})
-            </span>
-            <button
-              type="button"
-              onClick={handleAddEmptyQuestion}
-              style={{ color: accentColor }}
-              className="text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
-            >
-              <Plus className="w-3 h-3" />
-              <span>Add Question</span>
+            <h4 className="text-base font-extrabold tracking-tight">Questions</h4>
+            <button type="button" onClick={handleAddEmptyQuestion} className="text-sm font-bold text-accent">
+              Add
             </button>
           </div>
 
           {questions.some((q) => q.isAiGenerated && !q.isVerified) && (
-            <div
-              className={`px-2.5 py-1.5 rounded-lg border text-[10px] ${
-                isDark
-                  ? 'bg-amber-950/20 border-amber-800/40 text-amber-300'
-                  : 'bg-amber-50 border-amber-200 text-amber-800'
-              }`}
-            >
-              AI-generated questions are unverified. Please review questions and answer keys before starting.
-            </div>
+            <p className="text-sm text-soft">AI wrote these. Check the answers before you start.</p>
           )}
 
-          {questions.length === 0 ? (
-            <div
-              className={`p-4 rounded-xl border border-dashed text-center text-[11px] ${
-                isDark ? 'border-[#292C30] text-[#73767C]' : 'border-[#D1D5DB] text-[#6B7280]'
-              }`}
-            >
-              Generate questions with AI above or click "+ Add Question" to build manually.
-            </div>
-          ) : (
+          {questions.length > 0 && (
             <div className="space-y-2.5">
               {questions.map((q, qIdx) => (
-                <div
-                  key={q.id}
-                  className={`p-2.5 rounded-xl border space-y-2 ${
-                    isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-mono font-bold" style={{ color: accentColor }}>
-                        Q{qIdx + 1}
-                      </span>
-                      {q.isAiGenerated && (
-                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-semibold">
-                          AI-Generated • Unverified
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
+                <div key={q.id} className="rounded-xl border border-line p-3 space-y-2">
+                  <div className="flex items-center justify-between -mb-2">
+                    <span className="text-sm font-extrabold text-accent">{qIdx + 1}</span>
+                    <IconButton
+                      icon={X}
+                      label={`Remove question ${qIdx + 1}`}
+                      className="-mr-1.5"
                       onClick={() => handleRemoveQuestion(qIdx)}
-                      className="p-1 text-[#73767C] hover:text-rose-500 cursor-pointer"
-                      title="Remove question"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    />
                   </div>
 
                   <textarea
                     rows={2}
                     value={q.questionText}
-                    onChange={(e) =>
-                      handleUpdateQuestion(qIdx, { questionText: e.target.value })
-                    }
-                    placeholder="Question stem..."
-                    className={`${inputClass} resize-none`}
+                    onChange={(e) => handleUpdateQuestion(qIdx, { questionText: e.target.value })}
+                    className={`${fieldClass} resize-none`}
                   />
 
                   <div className="space-y-1">
@@ -605,20 +449,16 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
                           type="radio"
                           name={`correct_${q.id}`}
                           checked={q.correctOptionIndex === optIdx}
-                          onChange={() =>
-                            handleUpdateQuestion(qIdx, { correctOptionIndex: optIdx })
-                          }
-                          title="Mark as correct option"
-                          className="cursor-pointer"
+                          onChange={() => handleUpdateQuestion(qIdx, { correctOptionIndex: optIdx })}
+                          aria-label={`Option ${optIdx + 1} is the right answer`}
+                          className="w-4 h-4 accent-accent shrink-0"
                         />
                         <input
                           type="text"
                           value={opt}
-                          onChange={(e) =>
-                            handleUpdateOption(qIdx, optIdx, e.target.value)
-                          }
+                          onChange={(e) => handleUpdateOption(qIdx, optIdx, e.target.value)}
                           placeholder={`Option ${optIdx + 1}`}
-                          className={inputClass}
+                          className={fieldClass}
                         />
                       </div>
                     ))}
@@ -627,11 +467,8 @@ export const QuizBuilderModal: React.FC<QuizBuilderModalProps> = ({
                   <textarea
                     rows={2}
                     value={q.explanation}
-                    onChange={(e) =>
-                      handleUpdateQuestion(qIdx, { explanation: e.target.value })
-                    }
-                    placeholder="Explanation (shown after quiz submission)..."
-                    className={`${inputClass} resize-none`}
+                    onChange={(e) => handleUpdateQuestion(qIdx, { explanation: e.target.value })}
+                    className={`${fieldClass} resize-none`}
                   />
                 </div>
               ))}

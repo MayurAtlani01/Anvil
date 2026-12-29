@@ -86,11 +86,12 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
   if (!tab?.id) return;
 
-  // Open side panel for the active tab
-  try {
-    await chrome.sidePanel.open({ tabId: tab.id });
-  } catch (err) {
-    console.debug('[Anvil ServiceWorker] Failed to open side panel from context menu:', err);
+  if (info.menuItemId !== 'anvil-create-flashcard') {
+    try {
+      await chrome.sidePanel.open({ tabId: tab.id });
+    } catch (err) {
+      console.debug('[Anvil ServiceWorker] Failed to open side panel from context menu:', err);
+    }
   }
 
   // Forward action to Side Panel
@@ -108,25 +109,11 @@ chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
       });
     }, 400);
   } else if (info.menuItemId === 'anvil-create-flashcard' && info.selectionText) {
-    setTimeout(() => {
-      chrome.runtime.sendMessage({
-        type: 'TOOLBAR_ACTION',
-        action: 'flashcard',
-        selection: {
-          text: info.selectionText || '',
-          url: pageUrl(tab.url || ''),
-          title: tab.title || '',
-          rect: { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 },
-        },
-      });
-    }, 400);
+    // The card is written on the page itself, like the Card button of the text toolbar
+    chrome.tabs.sendMessage(tab.id, { type: 'CREATE_FLASHCARD', text: info.selectionText }).catch(() => {});
   } else if (info.menuItemId === 'anvil-summarize-page') {
     setTimeout(() => {
-      chrome.runtime.sendMessage({
-        type: 'NAVIGATE_MODE',
-        mode: 'reading',
-        subView: 'summary',
-      });
+      chrome.runtime.sendMessage({ type: 'TOOLBAR_ACTION', action: 'summarize' }).catch(() => {});
     }, 400);
   }
 });
@@ -260,9 +247,8 @@ async function activateMode(tabId: number | undefined, mode: 'reading' | 'interv
   const readingFocus = current.anvil_reading_focus !== undefined ? Boolean(current.anvil_reading_focus) : true;
 
   const existingActive = current.anvil_active_mode as { mode?: string; subView?: string } | undefined;
-  const fallbackSubView = mode === 'reading' ? 'summary' : mode === 'interview' ? 'questions' : 'syllabus';
   const preservedSubView =
-    existingActive?.mode === mode && existingActive?.subView ? existingActive.subView : fallbackSubView;
+    existingActive?.mode === mode && existingActive?.subView ? existingActive.subView : 'home';
 
   await chrome.storage.local.set({
     anvil_mode: mode,

@@ -8,19 +8,14 @@ interface StarRatingProps {
   size?: 'sm' | 'md';
 }
 
-export const StarRating: React.FC<StarRatingProps> = ({
-  value,
-  onChange,
-  readonly = false,
-  size = 'sm',
-}) => {
-  const iconSize = size === 'sm' ? 'w-3 h-3' : 'w-4 h-4';
+export const StarRating: React.FC<StarRatingProps> = ({ value, onChange, readonly = false, size = 'sm' }) => {
+  const iconSize = size === 'sm' ? 'w-4 h-4' : 'w-5 h-5';
 
   return (
     <div
       className="inline-flex items-center gap-0.5"
       role={readonly ? 'img' : 'radiogroup'}
-      aria-label={`Personal difficulty rating: ${value} out of 5 stars`}
+      aria-label={`My rating: ${value} out of 5 stars`}
     >
       {([1, 2, 3, 4, 5] as const).map((star) => {
         const filled = star <= value;
@@ -28,9 +23,7 @@ export const StarRating: React.FC<StarRatingProps> = ({
           return (
             <Star
               key={star}
-              className={`${iconSize} ${
-                filled ? 'text-amber-400 fill-amber-400' : 'text-zinc-500/40'
-              }`}
+              className={`${iconSize} ${filled ? 'text-accent fill-current' : 'text-zinc-500/40'}`}
             />
           );
         }
@@ -45,9 +38,7 @@ export const StarRating: React.FC<StarRatingProps> = ({
           >
             <Star
               className={`${iconSize} ${
-                filled
-                  ? 'text-amber-400 fill-amber-400'
-                  : 'text-zinc-500/50 hover:text-amber-300'
+                filled ? 'text-accent fill-current' : 'text-zinc-500/50 hover:text-accent'
               }`}
             />
           </button>

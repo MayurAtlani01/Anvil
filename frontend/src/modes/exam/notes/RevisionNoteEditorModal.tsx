@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, Loader2, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
+import { Button, fieldClass, labelClass } from '@/panel/ui';
 import { Modal } from '@/components/Modal';
 import { RevisionNote, SyllabusSubject } from '@/types';
 import { ExamAIError, generateExamRevisionNote } from '@/services/api/examAi';
@@ -15,9 +16,6 @@ interface RevisionNoteEditorModalProps {
     title?: string;
   } | null;
   syllabusSubjects: SyllabusSubject[];
-  isDark: boolean;
-  accentColor: string;
-  contrastText: string;
   onClose: () => void;
   onSubmit: (note: RevisionNote) => Promise<void>;
 }
@@ -47,9 +45,6 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
   initialNote,
   prefillCapture,
   syllabusSubjects,
-  isDark,
-  accentColor,
-  contrastText,
   onClose,
   onSubmit,
 }) => {
@@ -84,16 +79,11 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
       prefillCapture && !initialNote
         ? suggestSyllabusMatch(syllabusSubjects, prefillCapture)
         : { confidence: 'none' as const },
-    [syllabusSubjects, prefillCapture, initialNote]
+    [syllabusSubjects, prefillCapture, initialNote],
   );
 
   const runGeneration = useCallback(
-    async (
-      rawText: string,
-      hintTitle?: string,
-      hintSubject?: string,
-      hintChapter?: string
-    ) => {
+    async (rawText: string, hintTitle?: string, hintSubject?: string, hintChapter?: string) => {
       const trimmed = rawText.trim();
       if (trimmed.length < 20) {
         setAiError('Please provide at least 20 characters of source text to generate notes.');
@@ -117,7 +107,7 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
         setDefinitionsText(
           (generated.definitions || [])
             .map((d) => (d.definition ? `${d.term}: ${d.definition}` : d.term))
-            .join('\n')
+            .join('\n'),
         );
         setConceptsText((generated.importantConcepts || []).join('\n'));
         setExamplesText((generated.examples || []).join('\n'));
@@ -127,14 +117,14 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
           err instanceof ExamAIError
             ? err.message
             : err instanceof Error
-            ? err.message
-            : 'Failed to generate revision notes.';
+              ? err.message
+              : 'Failed to generate revision notes.';
         setAiError(msg);
       } finally {
         setIsGenerating(false);
       }
     },
-    []
+    [],
   );
 
   useEffect(() => {
@@ -161,7 +151,7 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
       setDefinitionsText(
         (initialNote.definitions || [])
           .map((d) => (d.definition ? `${d.term}: ${d.definition}` : d.term))
-          .join('\n')
+          .join('\n'),
       );
       setConceptsText((initialNote.importantConcepts || []).join('\n'));
       setExamplesText((initialNote.examples || []).join('\n'));
@@ -201,7 +191,7 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
           capturedText,
           capturedTitle || undefined,
           appliedSubjectName || undefined,
-          appliedChapterTitle || undefined
+          appliedChapterTitle || undefined,
         );
       }
     }
@@ -216,7 +206,7 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
       sourceText,
       title.trim() || sourceTitle.trim() || undefined,
       selectedSyllabusSubject?.name || subject.trim() || undefined,
-      selectedChapter?.title || undefined
+      selectedChapter?.title || undefined,
     );
   };
 
@@ -257,101 +247,57 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
     }
   };
 
-  const inputClass = `w-full p-2 rounded-md text-xs focus:outline-none border ${
-    isDark
-      ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'
-      : 'bg-[#FFFFFF] border-[#D1D5DB] text-[#111827] placeholder:text-[#9CA3AF]'
-  }`;
-
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={initialNote ? 'Edit Revision Note' : 'Create / Generate Revision Note'}
-      description={
-        prefillCapture
-          ? 'Review your captured text, generate AI notes, and edit before saving.'
-          : 'Generate structured revision notes with AI or write them manually.'
-      }
+      title={initialNote ? 'Edit note' : 'Add note'}
       footer={
         <>
-          <button
-            type="button"
-            onClick={onClose}
-            className={`px-3 py-1.5 text-xs rounded cursor-pointer ${
-              isDark ? 'text-[#A7A9AD] hover:bg-[#17191C]' : 'text-[#6B7280] hover:bg-[#F3F4F6]'
-            }`}
-          >
-            Cancel
-          </button>
-          <button
+          <Button
+            kind="main"
+            className="flex-1"
             type="submit"
             form="anvil-exam-revision-note-form"
             disabled={isSaving || !title.trim()}
-            style={{ backgroundColor: accentColor, color: contrastText }}
-            className="px-3.5 py-1.5 text-xs font-bold disabled:opacity-50 rounded shadow-subtle flex items-center gap-1 cursor-pointer"
           >
-            <Check className="w-3.5 h-3.5" />
-            <span>{initialNote ? 'Save Changes' : 'Save Revision Note'}</span>
-          </button>
+            Save
+          </Button>
         </>
       }
     >
-      <form id="anvil-exam-revision-note-form" onSubmit={handleSave} className="space-y-3 text-xs">
+      <form id="anvil-exam-revision-note-form" onSubmit={handleSave} className="space-y-4">
         {/* Source Text + AI Generator Section (for new notes or retry) */}
         {!initialNote && (
-          <div
-            className={`p-2.5 rounded-xl border space-y-2 ${
-              isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <label className={`text-[10px] font-bold uppercase ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                Source Text (for AI Generation)
-              </label>
-              <span className={`text-[9px] font-mono ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                {sourceText.trim().length}/15000
-              </span>
-            </div>
-
-            <textarea
-              rows={3}
-              value={sourceText}
-              onChange={(e) => setSourceText(e.target.value)}
-              placeholder="Paste or review selected webpage text (min 20 characters)..."
-              className={`${inputClass} resize-y`}
-            />
+          <div className="space-y-3 pb-4 border-b border-line">
+            <label className={labelClass}>
+              Text for AI
+              <textarea
+                rows={3}
+                value={sourceText}
+                onChange={(e) => setSourceText(e.target.value)}
+                className={`${fieldClass} resize-y`}
+              />
+              {sourceText.trim().length > 14000 && (
+                <span className="font-medium text-faint">{sourceText.trim().length} of 15000 letters</span>
+              )}
+            </label>
 
             {aiError && (
-              <div className="p-2 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-400 text-[11px] flex items-start gap-1.5">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{aiError}</span>
-              </div>
+              <p role="alert" className="text-sm text-rose-500">
+                {aiError}
+              </p>
             )}
 
-            <button
-              type="button"
+            <Button
+              kind="main"
+              className="w-full"
+              icon={Sparkles}
               disabled={isGenerating || sourceText.trim().length < 20}
               onClick={handleGenerateWithAI}
-              style={{
-                backgroundColor: `${accentColor}18`,
-                borderColor: `${accentColor}45`,
-                color: accentColor,
-              }}
-              className="w-full py-1.5 px-3 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Generating Structured Notes...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>{summary ? 'Regenerate Notes with AI' : 'Generate Revision Notes with AI'}</span>
-                </>
-              )}
-            </button>
+              {isGenerating ? 'Writing…' : summary ? 'Write Again' : 'Write Notes'}
+            </Button>
           </div>
         )}
 
@@ -359,8 +305,6 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
           suggestion={syllabusSuggestion}
           currentSubjectId={subjectId}
           currentChapterId={chapterId}
-          isDark={isDark}
-          accentColor={accentColor}
           onApply={(sid, cid) => {
             const subObj = syllabusSubjects.find((s) => s.id === sid);
             setSubjectId(sid);
@@ -373,26 +317,22 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
           }}
         />
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Note Title *
-          </label>
+        <label className={labelClass}>
+          Title
           <input
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g. Deadlock Prevention & Banker's Algorithm"
-            className={inputClass}
+            className={fieldClass}
           />
-        </div>
+        </label>
 
-        {/* Syllabus Subject & Chapter */}
+        {/* From syllabus & Chapter */}
         {syllabusSubjects.length > 0 && (
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                Syllabus Subject
-              </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className={labelClass}>
+              From syllabus
               <select
                 value={subjectId}
                 onChange={(e) => {
@@ -402,25 +342,23 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
                   const matched = syllabusSubjects.find((s) => s.id === sid);
                   if (matched) setSubject(matched.name);
                 }}
-                className={inputClass}
+                className={fieldClass}
               >
-                <option value="">Custom / Unlinked</option>
+                <option value="">None</option>
                 {syllabusSubjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
                   </option>
                 ))}
               </select>
-            </div>
-            <div>
-              <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-                Syllabus Chapter
-              </label>
+            </label>
+            <label className={labelClass}>
+              Chapter
               <select
                 value={chapterId}
                 disabled={!subjectId || availableChapters.length === 0}
                 onChange={(e) => setChapterId(e.target.value)}
-                className={`${inputClass} disabled:opacity-50`}
+                className={fieldClass}
               >
                 <option value="">None</option>
                 {availableChapters.map((ch) => (
@@ -429,85 +367,69 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
                   </option>
                 ))}
               </select>
-            </div>
+            </label>
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Subject Name
-            </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelClass}>
+            Subject
             <input
               type="text"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="e.g. Operating Systems"
-              className={inputClass}
+              className={fieldClass}
             />
-          </div>
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Topic
-            </label>
+          </label>
+          <label className={labelClass}>
+            Topic
             <input
               type="text"
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder="e.g. Synchronization"
-              className={inputClass}
+              className={fieldClass}
             />
-          </div>
+          </label>
         </div>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Summary
-          </label>
+        <label className={labelClass}>
+          Summary
           <textarea
             rows={3}
             value={summary}
             onChange={(e) => setSummary(e.target.value)}
-            placeholder="High-yield summary..."
-            className={`${inputClass} resize-y`}
+            className={`${fieldClass} resize-y`}
           />
-        </div>
+        </label>
 
         {/* Editable Structured Headings Preview */}
         {headings.length > 0 && (
           <div className="space-y-1.5">
-            <label className={`block text-[11px] font-semibold ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Structured Sections ({headings.length})
-            </label>
+            <span className={labelClass}>Sections</span>
             <div className="space-y-2">
               {headings.map((sec, idx) => (
-                <div
-                  key={idx}
-                  className={`p-2 rounded-lg border space-y-1.5 ${
-                    isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-                  }`}
-                >
+                <div key={idx} className="rounded-xl border border-line p-3 pt-1.5">
                   <input
                     type="text"
                     value={sec.heading}
                     onChange={(e) =>
                       setHeadings((prev) =>
-                        prev.map((h, i) => (i === idx ? { ...h, heading: e.target.value } : h))
+                        prev.map((h, i) => (i === idx ? { ...h, heading: e.target.value } : h)),
                       )
                     }
-                    className={`${inputClass} font-bold`}
+                    className={`${fieldClass} font-bold`}
                   />
                   <textarea
                     rows={2}
                     value={(sec.points || []).join('\n')}
                     onChange={(e) =>
                       setHeadings((prev) =>
-                        prev.map((h, i) =>
-                          i === idx ? { ...h, points: linesToArray(e.target.value) } : h
-                        )
+                        prev.map((h, i) => (i === idx ? { ...h, points: linesToArray(e.target.value) } : h)),
                       )
                     }
-                    className={`${inputClass} resize-none`}
+                    className={`${fieldClass} resize-none`}
                   />
                 </div>
               ))}
@@ -515,70 +437,58 @@ export const RevisionNoteEditorModal: React.FC<RevisionNoteEditorModalProps> = (
           </div>
         )}
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Key Points (one per line)
-          </label>
+        <label className={labelClass}>
+          Key points, one per line
           <textarea
             rows={3}
             value={keyPointsText}
             onChange={(e) => setKeyPointsText(e.target.value)}
             placeholder={'Key point 1\nKey point 2'}
-            className={`${inputClass} resize-y`}
+            className={`${fieldClass} resize-y`}
           />
-        </div>
+        </label>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Definitions (Term: Definition, one per line)
-          </label>
+        <label className={labelClass}>
+          Definitions, like “Term: meaning”
           <textarea
             rows={2}
             value={definitionsText}
             onChange={(e) => setDefinitionsText(e.target.value)}
             placeholder="Deadlock: Situation where processes wait indefinitely for each other"
-            className={`${inputClass} resize-y`}
+            className={`${fieldClass} resize-y`}
           />
-        </div>
+        </label>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Important Concepts (one per line)
-          </label>
+        <label className={labelClass}>
+          Remember, one per line
           <textarea
             rows={2}
             value={conceptsText}
             onChange={(e) => setConceptsText(e.target.value)}
-            placeholder="Mutual exclusion, Hold and wait..."
-            className={`${inputClass} resize-y`}
+            className={`${fieldClass} resize-y`}
           />
-        </div>
+        </label>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Examples (one per line)
-          </label>
+        <label className={labelClass}>
+          Examples, one per line
           <textarea
             rows={2}
             value={examplesText}
             onChange={(e) => setExamplesText(e.target.value)}
-            placeholder="Concrete example..."
-            className={`${inputClass} resize-y`}
+            className={`${fieldClass} resize-y`}
           />
-        </div>
+        </label>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Important Formulas (one per line)
-          </label>
+        <label className={labelClass}>
+          Formulas, one per line
           <textarea
             rows={2}
             value={formulasText}
             onChange={(e) => setFormulasText(e.target.value)}
             placeholder="Need[i] = Max[i] - Allocation[i]"
-            className={`${inputClass} font-mono resize-y`}
+            className={`${fieldClass} font-mono resize-y`}
           />
-        </div>
+        </label>
       </form>
     </Modal>
   );

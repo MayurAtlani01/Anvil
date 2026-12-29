@@ -13,6 +13,9 @@ export type ExamSectionId =
 
 export type InterviewSectionId = 'questions' | 'mock' | 'resume' | 'history';
 
+/** The first page of every mode, from which its sections open. */
+export const HOME_VIEW = 'home';
+
 const EXAM_ACTION_TO_SECTION: Record<string, ExamSectionId> = {
   syllabus: 'syllabus',
   exam_add_syllabus: 'syllabus',
@@ -54,10 +57,11 @@ export function resolveInterviewSection(subView?: string | null): InterviewSecti
   return INTERVIEW_ACTION_TO_SECTION[subView] || 'questions';
 }
 
-function resolveDefaultSubView(mode: Mode, rememberedExam: ExamSectionId, rememberedInterview: InterviewSectionId): string {
-  if (mode === 'exam') return rememberedExam;
-  if (mode === 'interview') return rememberedInterview;
-  return 'notes';
+function resolveSubView(mode: Mode, subView?: string): string {
+  if (!subView || subView === HOME_VIEW) return HOME_VIEW;
+  if (mode === 'exam') return resolveExamSection(subView);
+  if (mode === 'interview') return resolveInterviewSection(subView);
+  return subView;
 }
 
 interface ActiveTabContext {
@@ -71,8 +75,6 @@ interface ActiveTabContext {
 interface ModeState {
   mode: Mode;
   subView: string;
-  examSection: ExamSectionId;
-  interviewSection: InterviewSectionId;
   tabContext: ActiveTabContext;
   isHydrated: boolean;
   setMode: (mode: Mode, subView?: string) => void;
@@ -83,9 +85,7 @@ interface ModeState {
 
 export const useModeStore = create<ModeState>((set, get) => ({
   mode: 'reading',
-  subView: 'notes',
-  examSection: 'syllabus',
-  interviewSection: 'questions',
+  subView: HOME_VIEW,
   tabContext: {
     url: '',
     title: '',
@@ -95,45 +95,17 @@ export const useModeStore = create<ModeState>((set, get) => ({
   isHydrated: false,
 
   setMode: (mode, subView) => {
-    const state = get();
-    const resolvedSubView = subView
-      ? mode === 'exam'
-        ? resolveExamSection(subView)
-        : mode === 'interview'
-        ? resolveInterviewSection(subView)
-        : subView
-      : resolveDefaultSubView(mode, state.examSection, state.interviewSection);
-
-    const nextExamSection = mode === 'exam' ? resolveExamSection(resolvedSubView) : state.examSection;
-    const nextInterviewSection =
-      mode === 'interview' ? resolveInterviewSection(resolvedSubView) : state.interviewSection;
-
-    set({
-      mode,
-      subView: resolvedSubView,
-      examSection: nextExamSection,
-      interviewSection: nextInterviewSection,
-    });
-    storage.set('anvil_active_mode', { mode, subView: resolvedSubView });
+    const next = resolveSubView(mode, subView);
+    set({ mode, subView: next });
+    storage.set('anvil_active_mode', { mode, subView: next });
     storage.set('anvil_mode', mode);
   },
 
   setSubView: (subView) => {
     const { mode } = get();
-    if (mode === 'exam') {
-      const next = resolveExamSection(subView);
-      set({ subView: next, examSection: next });
-      storage.set('anvil_active_mode', { mode, subView: next });
-      return;
-    }
-    if (mode === 'interview') {
-      const next = resolveInterviewSection(subView);
-      set({ subView: next, interviewSection: next });
-      storage.set('anvil_active_mode', { mode, subView: next });
-      return;
-    }
-    set({ subView });
-    storage.set('anvil_active_mode', { mode, subView });
+    const next = resolveSubView(mode, subView);
+    set({ subView: next });
+    storage.set('anvil_active_mode', { mode, subView: next });
   },
 
   setTabContext: (context) => {
@@ -146,25 +118,12 @@ export const useModeStore = create<ModeState>((set, get) => ({
     const rawMode = await storage.get<string>('anvil_mode', 'reading');
     const saved = await storage.get<{ mode: Mode; subView: string }>('anvil_active_mode', {
       mode: (rawMode as Mode) || 'reading',
-      subView: rawMode === 'interview' ? 'questions' : rawMode === 'exam' ? 'syllabus' : 'notes',
+      subView: HOME_VIEW,
     });
-    const effectiveMode = (rawMode as Mode) || saved.mode || 'reading';
-    const rawSubView = saved.mode === effectiveMode ? saved.subView : undefined;
-    const examSection = effectiveMode === 'exam' ? resolveExamSection(rawSubView) : 'syllabus';
-    const interviewSection =
-      effectiveMode === 'interview' ? resolveInterviewSection(rawSubView) : 'questions';
-    const effectiveSubView =
-      effectiveMode === 'exam'
-        ? examSection
-        : effectiveMode === 'interview'
-        ? interviewSection
-        : rawSubView || 'notes';
-
+    const mode = (rawMode as Mode) || saved.mode || 'reading';
     set({
-      mode: effectiveMode,
-      subView: effectiveSubView,
-      examSection,
-      interviewSection,
+      mode,
+      subView: resolveSubView(mode, saved.mode === mode ? saved.subView : undefined),
       isHydrated: true,
     });
   },

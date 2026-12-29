@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bookmark, Calculator, EyeOff, Plus, Trash2 } from 'lucide-react';
+import { Bookmark, EyeOff } from 'lucide-react';
+import { DeleteDialog, ListToolbar } from '@/panel/list';
+import { Chips, Empty, IconButton, SelectField } from '@/panel/ui';
 import { useExamStore } from '@/store/useExamStore';
 import { useBookmarksStore } from '@/store/useBookmarksStore';
 import { useToastStore } from '@/store/useToastStore';
-import { Modal } from '@/components/Modal';
 import { Formula } from '@/types';
 import { FormulaCard } from './FormulaCard';
 import { FormulaEditorModal } from './FormulaEditorModal';
@@ -16,18 +17,12 @@ interface FormulaSheetProps {
   } | null;
   onConsumePrefill?: () => void;
   onFallbackToNote?: (capture: { text: string; url?: string; title?: string }) => void;
-  isDark: boolean;
-  accentColor: string;
-  contrastText: string;
 }
 
 export const FormulaSheet: React.FC<FormulaSheetProps> = ({
   prefillCapture,
   onConsumePrefill,
   onFallbackToNote,
-  isDark,
-  accentColor,
-  contrastText,
 }) => {
   const {
     allFormulas,
@@ -87,7 +82,7 @@ export const FormulaSheet: React.FC<FormulaSheetProps> = ({
       syllabusSubjects.find(
         (s) =>
           s.id === selectedSubjectFilter ||
-          s.name.toLowerCase().trim() === selectedSubjectFilter.toLowerCase().trim()
+          s.name.toLowerCase().trim() === selectedSubjectFilter.toLowerCase().trim(),
       ) || null
     );
   }, [syllabusSubjects, selectedSubjectFilter]);
@@ -109,10 +104,8 @@ export const FormulaSheet: React.FC<FormulaSheetProps> = ({
       if (sourceFilter === 'library' && !f.isLibrary) return false;
 
       if (selectedSubjectFilter !== 'all') {
-        const matchesSubName =
-          f.subject.toLowerCase().trim() === selectedSubjectFilter.toLowerCase().trim();
-        const matchesSubId =
-          activeSyllabusSubject && f.subjectId === activeSyllabusSubject.id;
+        const matchesSubName = f.subject.toLowerCase().trim() === selectedSubjectFilter.toLowerCase().trim();
+        const matchesSubId = activeSyllabusSubject && f.subjectId === activeSyllabusSubject.id;
         if (!matchesSubName && !matchesSubId) return false;
       }
 
@@ -133,7 +126,7 @@ export const FormulaSheet: React.FC<FormulaSheetProps> = ({
           f.topic.toLowerCase().includes(sq) ||
           (f.tags || []).some((t) => t.toLowerCase().includes(sq)) ||
           (f.variables || []).some(
-            (v) => v.symbol.toLowerCase().includes(sq) || v.meaning.toLowerCase().includes(sq)
+            (v) => v.symbol.toLowerCase().includes(sq) || v.meaning.toLowerCase().includes(sq),
           )
         );
       }
@@ -154,181 +147,89 @@ export const FormulaSheet: React.FC<FormulaSheetProps> = ({
   const personalCount = allFormulas.filter((f) => !f.isLibrary).length;
   const libraryCount = allFormulas.filter((f) => f.isLibrary).length;
 
-  const selectClass = `px-2 py-1 rounded-lg text-[10px] font-semibold border focus:outline-none ${
-    isDark
-      ? 'bg-[#111315] border-[#292C30] text-[#F5F5F4]'
-      : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#111827]'
-  }`;
-
   return (
-    <div className="space-y-3">
-      {/* Top Action & Mode Bar */}
-      <div
-        className={`p-3 rounded-xl border space-y-2.5 ${
-          isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
-        }`}
+    <div>
+      <ListToolbar
+        onAdd={() => {
+          setEditingFormula(null);
+          setEditorOpen(true);
+        }}
+        filtersOn={selectedSubjectFilter !== 'all'}
+        filters={
+          subjectOptions.length > 0 && (
+            <>
+              <SelectField
+                label="Subject"
+                value={selectedSubjectFilter}
+                onChange={(e) => {
+                  setSelectedSubjectFilter(e.target.value);
+                  setSelectedChapterId('all');
+                }}
+              >
+                <option value="all">All</option>
+                {subjectOptions.map((opt) => (
+                  <option key={opt.label} value={opt.label}>
+                    {opt.label}
+                  </option>
+                ))}
+              </SelectField>
+              <SelectField
+                label="Chapter"
+                value={selectedChapterId}
+                disabled={!activeSyllabusSubject?.chapters.length}
+                onChange={(e) => setSelectedChapterId(e.target.value)}
+              >
+                <option value="all">All</option>
+                {activeSyllabusSubject?.chapters.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.title}
+                  </option>
+                ))}
+              </SelectField>
+            </>
+          )
+        }
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setRecallMode(!recallMode)}
-              style={
-                recallMode
-                  ? {
-                      backgroundColor: `${accentColor}18`,
-                      borderColor: `${accentColor}40`,
-                      color: accentColor,
-                    }
-                  : undefined
-              }
-              className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 cursor-pointer transition-colors ${
-                recallMode
-                  ? ''
-                  : isDark
-                  ? 'bg-[#17191C] border-[#292C30] text-[#A7A9AD] hover:text-[#F5F5F4]'
-                  : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#4B5563] hover:text-[#111827]'
-              }`}
-              title="Hide formulas to practice recalling from memory"
-            >
-              <EyeOff className="w-3 h-3" />
-              <span>{recallMode ? 'Recall Mode: ON' : 'Recall Mode'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setBookmarkedOnly(!bookmarkedOnly)}
-              className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 cursor-pointer transition-colors ${
-                bookmarkedOnly
-                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-400'
-                  : isDark
-                  ? 'bg-[#17191C] border-[#292C30] text-[#A7A9AD] hover:text-[#F5F5F4]'
-                  : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#4B5563] hover:text-[#111827]'
-              }`}
-            >
-              <Bookmark className={`w-3 h-3 ${bookmarkedOnly ? 'fill-current' : ''}`} />
-              <span>Bookmarked</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setEditingFormula(null);
-              setEditorOpen(true);
-            }}
-            style={{ backgroundColor: accentColor, color: contrastText }}
-            className="px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3 h-3" />
-            <span>Add Formula</span>
-          </button>
-        </div>
-
-        {/* Source Separation Pills: All / Personal / Curated Library */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { id: 'all', label: `All (${allFormulas.length})` },
-                { id: 'personal', label: `Personal (${personalCount})` },
-                { id: 'library', label: `Curated (${libraryCount})` },
-              ] as const
-            ).map((opt) => {
-              const active = sourceFilter === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setSourceFilter(opt.id)}
-                  style={
-                    active
-                      ? {
-                          backgroundColor: `${accentColor}18`,
-                          borderColor: `${accentColor}40`,
-                          color: accentColor,
-                        }
-                      : undefined
-                  }
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border cursor-pointer ${
-                    active
-                      ? ''
-                      : isDark
-                      ? 'bg-[#17191C] border-[#292C30] text-[#A7A9AD]'
-                      : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#6B7280]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Subject & Chapter Dropdown Filters */}
-        {(subjectOptions.length > 0 || (activeSyllabusSubject && activeSyllabusSubject.chapters.length > 0)) && (
-          <div className="grid grid-cols-2 gap-2">
-            <select
-              value={selectedSubjectFilter}
-              onChange={(e) => {
-                setSelectedSubjectFilter(e.target.value);
-                setSelectedChapterId('all');
-              }}
-              className={selectClass}
-              aria-label="Filter formulas by subject"
-            >
-              <option value="all">All Subjects</option>
-              {subjectOptions.map((opt) => (
-                <option key={opt.label} value={opt.label}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={selectedChapterId}
-              disabled={!activeSyllabusSubject || activeSyllabusSubject.chapters.length === 0}
-              onChange={(e) => setSelectedChapterId(e.target.value)}
-              className={`${selectClass} disabled:opacity-50`}
-              aria-label="Filter formulas by chapter"
-            >
-              <option value="all">All Chapters</option>
-              {activeSyllabusSubject?.chapters.map((ch) => (
-                <option key={ch.id} value={ch.id}>
-                  {ch.title}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-      </div>
-
-      {/* Formula List or Empty State */}
-      {filteredFormulas.length === 0 ? (
-        <div
-          className={`p-5 rounded-2xl border text-center space-y-2.5 ${
-            isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'
+        <button
+          type="button"
+          aria-pressed={recallMode}
+          onClick={() => setRecallMode(!recallMode)}
+          className={`h-9 px-4 rounded-full border flex items-center gap-2 text-sm font-bold transition ${
+            recallMode ? 'bg-ink text-canvas border-ink' : 'border-line text-soft hover:text-ink'
           }`}
         >
-          <div
-            className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center border"
-            style={{
-              backgroundColor: `${accentColor}18`,
-              borderColor: `${accentColor}35`,
-              color: accentColor,
-            }}
-          >
-            <Calculator className="w-5 h-5" />
-          </div>
-          <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-            {allFormulas.length === 0 ? 'No Formulas Saved Yet' : 'No Matching Formulas'}
-          </div>
-          <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-            {allFormulas.length === 0
-              ? 'Add formulas with expressions, variable explanations, and worked examples for quick revision.'
-              : 'Try adjusting your subject, chapter, bookmark, or search filters.'}
-          </p>
+          <EyeOff className="w-4 h-4" />
+          Test Me
+        </button>
+        <IconButton
+          icon={Bookmark}
+          label="Only saved ones"
+          aria-pressed={bookmarkedOnly}
+          on={bookmarkedOnly}
+          onClick={() => setBookmarkedOnly(!bookmarkedOnly)}
+        />
+      </ListToolbar>
+
+      {libraryCount > 0 && (
+        <div className="mb-3">
+          <Chips
+            label="Whose formulas"
+            options={[
+              { id: 'all', label: `All ${allFormulas.length}` },
+              { id: 'personal', label: `Mine ${personalCount}` },
+              { id: 'library', label: `Library ${libraryCount}` },
+            ]}
+            value={sourceFilter}
+            onChange={setSourceFilter}
+          />
         </div>
+      )}
+
+      {filteredFormulas.length === 0 ? (
+        <Empty
+          title={allFormulas.length === 0 ? 'No formulas yet.' : 'Nothing found.'}
+          hint={allFormulas.length === 0 ? 'Add one, or select it on a web page.' : undefined}
+        />
       ) : (
         <div className="space-y-2.5">
           {filteredFormulas.map((formula) => (
@@ -337,9 +238,6 @@ export const FormulaSheet: React.FC<FormulaSheetProps> = ({
               formula={formula}
               chapterTitle={formula.chapterId ? chapterTitleMap.get(formula.chapterId) : undefined}
               recallMode={recallMode}
-              isDark={isDark}
-              accentColor={accentColor}
-              contrastText={contrastText}
               onEdit={
                 formula.isLibrary
                   ? undefined
@@ -348,11 +246,7 @@ export const FormulaSheet: React.FC<FormulaSheetProps> = ({
                       setEditorOpen(true);
                     }
               }
-              onDelete={
-                formula.isLibrary
-                  ? undefined
-                  : () => setDeleteTarget(formula)
-              }
+              onDelete={formula.isLibrary ? undefined : () => setDeleteTarget(formula)}
               onReviewed={() => {
                 reviewFormula(formula);
                 addToast({ type: 'success', message: `Marked "${formula.name}" as recalled!` });
@@ -368,9 +262,6 @@ export const FormulaSheet: React.FC<FormulaSheetProps> = ({
         initialFormula={editingFormula}
         prefillCapture={selectionPrefill}
         syllabusSubjects={syllabusSubjects}
-        isDark={isDark}
-        accentColor={accentColor}
-        contrastText={contrastText}
         onClose={() => {
           setEditorOpen(false);
           setEditingFormula(null);
@@ -397,44 +288,17 @@ export const FormulaSheet: React.FC<FormulaSheetProps> = ({
         onSaveAsNoteFallback={onFallbackToNote}
       />
 
-      {/* Delete Confirmation Modal */}
-      <Modal
-        isOpen={Boolean(deleteTarget)}
+      <DeleteDialog
+        title="Delete formula?"
+        name={deleteTarget?.name}
         onClose={() => setDeleteTarget(null)}
-        title="Delete Formula?"
-        description="This will remove the personal formula from your sheet."
-        maxWidth="sm"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setDeleteTarget(null)}
-              className={`px-3 py-1.5 text-xs rounded cursor-pointer ${
-                isDark ? 'text-[#A7A9AD] hover:bg-[#17191C]' : 'text-[#6B7280] hover:bg-[#F3F4F6]'
-              }`}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                if (!deleteTarget) return;
-                await deleteFormula(deleteTarget.id);
-                addToast({ type: 'info', message: `Deleted "${deleteTarget.name}"` });
-                setDeleteTarget(null);
-              }}
-              className="px-3.5 py-1.5 text-xs font-bold rounded bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete</span>
-            </button>
-          </>
-        }
-      >
-        <p className={`text-xs ${isDark ? 'text-[#D1D5DB]' : 'text-[#374151]'}`}>
-          Are you sure you want to delete <strong>{deleteTarget?.name}</strong>?
-        </p>
-      </Modal>
+        onDelete={async () => {
+          if (!deleteTarget) return;
+          await deleteFormula(deleteTarget.id);
+          addToast({ type: 'info', message: 'Formula deleted' });
+          setDeleteTarget(null);
+        }}
+      />
     </div>
   );
 };

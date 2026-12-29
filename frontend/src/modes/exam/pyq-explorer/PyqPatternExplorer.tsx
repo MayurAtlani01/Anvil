@@ -9,25 +9,10 @@ import {
   PyqPatternReport,
   PyqPatternReportMeta,
 } from '@/types';
-import {
-  ExamAIError,
-  analyzePyqPatternsWithAi,
-  extractPyqPdfViaBackend,
-} from '@/services/api/examAi';
-import {
-  MAX_CLIENT_PDF_BYTES,
-  MAX_TOTAL_BATCH_BYTES,
-  extractPdfPagesInBrowser,
-} from './pdfClientExtractor';
-import {
-  extractPaperMetadataHints,
-  mapQuestionsToSyllabus,
-  parseQuestionsLocally,
-} from './questionParser';
-import {
-  buildPyqPatternReport,
-  detectDeterministicSimilarityGroups,
-} from './patternEngine';
+import { ExamAIError, analyzePyqPatternsWithAi, extractPyqPdfViaBackend } from '@/services/api/examAi';
+import { MAX_CLIENT_PDF_BYTES, MAX_TOTAL_BATCH_BYTES, extractPdfPagesInBrowser } from './pdfClientExtractor';
+import { extractPaperMetadataHints, mapQuestionsToSyllabus, parseQuestionsLocally } from './questionParser';
+import { buildPyqPatternReport, detectDeterministicSimilarityGroups } from './patternEngine';
 import {
   clearAllPyqPatternReports,
   deletePyqPatternReport,
@@ -41,19 +26,11 @@ import { PatternReportView } from './PatternReportView';
 
 interface PyqPatternExplorerProps {
   searchQuery: string;
-  isDark: boolean;
-  accentColor: string;
-  contrastText: string;
 }
 
 type ExplorerViewStage = 'upload' | 'review' | 'report';
 
-export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
-  searchQuery,
-  isDark,
-  accentColor,
-  contrastText,
-}) => {
+export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({ searchQuery }) => {
   const { syllabusSubjects, questionBank, addBankQuestion } = useExamStore();
   const { addToast } = useToastStore();
 
@@ -93,9 +70,8 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
       }
 
       const duplicate =
-        stagedFiles.some(
-          (item) => item.doc.filename === file.name && item.doc.fileSizeBytes === file.size
-        ) || additions.some((a) => a.doc.filename === file.name && a.doc.fileSizeBytes === file.size);
+        stagedFiles.some((item) => item.doc.filename === file.name && item.doc.fileSizeBytes === file.size) ||
+        additions.some((a) => a.doc.filename === file.name && a.doc.fileSizeBytes === file.size);
       if (duplicate) {
         errors.push(`Duplicate skipped: "${file.name}".`);
         continue;
@@ -149,8 +125,8 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
       prev.map((item) =>
         item.doc.id === docId
           ? { ...item, doc: { ...item.doc, metadata: { ...item.doc.metadata, ...patch } } }
-          : item
-      )
+          : item,
+      ),
     );
   };
 
@@ -159,7 +135,7 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
   };
 
   const processSingleDocument = async (
-    entry: StagedPdfEntry
+    entry: StagedPdfEntry,
   ): Promise<{ doc: PyqPaperDocument; questions: PyqExtractedQuestion[] }> => {
     const file = entry.file;
     if (!file) {
@@ -167,15 +143,14 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
     }
 
     try {
-      const backendRes = await extractPyqPdfViaBackend(
-        file,
-        entry.doc.id,
-        entry.doc.metadata.examYear
-      );
+      const backendRes = await extractPyqPdfViaBackend(file, entry.doc.id, entry.doc.metadata.examYear);
 
       const hints = extractPaperMetadataHints(
-        backendRes.pages.slice(0, 2).map((p) => p.text).join('\n'),
-        file.name
+        backendRes.pages
+          .slice(0, 2)
+          .map((p) => p.text)
+          .join('\n'),
+        file.name,
       );
       const effectiveYear =
         entry.doc.metadata.examYear ?? hints.examYear ?? backendRes.metadataHints.examYear ?? undefined;
@@ -220,8 +195,11 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
       const buffer = await file.arrayBuffer();
       const clientRes = await extractPdfPagesInBrowser(buffer, file.name);
       const hints = extractPaperMetadataHints(
-        clientRes.pages.slice(0, 2).map((p) => p.text).join('\n'),
-        file.name
+        clientRes.pages
+          .slice(0, 2)
+          .map((p) => p.text)
+          .join('\n'),
+        file.name,
       );
       const effectiveYear = entry.doc.metadata.examYear ?? hints.examYear;
 
@@ -245,7 +223,7 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
               entry.doc.id,
               file.name,
               effectiveYear,
-              entry.doc.metadata.subjectName || undefined
+              entry.doc.metadata.subjectName || undefined,
             ).map((q) => ({
               ...q,
               subjectId: entry.doc.metadata.subjectId,
@@ -263,13 +241,11 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
       prev.map((item) =>
         item.doc.id === docId
           ? { ...item, doc: { ...item.doc, status: 'extracting', errorMessage: undefined } }
-          : item
-      )
+          : item,
+      ),
     );
     const { doc } = await processSingleDocument(target);
-    setStagedFiles((prev) =>
-      prev.map((item) => (item.doc.id === docId ? { ...item, doc } : item))
-    );
+    setStagedFiles((prev) => prev.map((item) => (item.doc.id === docId ? { ...item, doc } : item)));
   };
 
   const handleStartAnalysis = async () => {
@@ -285,13 +261,13 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
       for (let i = 0; i < stagedFiles.length; i++) {
         if (cancelledRef.current) return;
         const entry = stagedFiles[i];
-        setProgressMessage(`Extracting (${i + 1}/${stagedFiles.length}): ${entry.doc.filename}`);
+        setProgressMessage(`Reading paper ${i + 1} of ${stagedFiles.length}`);
         setStagedFiles((prev) =>
           prev.map((item) =>
             item.doc.id === entry.doc.id
               ? { ...item, doc: { ...item.doc, status: 'extracting', errorMessage: undefined } }
-              : item
-          )
+              : item,
+          ),
         );
 
         const result = await processSingleDocument(entry);
@@ -299,9 +275,7 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
         extractedQuestions.push(...result.questions);
 
         setStagedFiles((prev) =>
-          prev.map((item) =>
-            item.doc.id === entry.doc.id ? { ...item, doc: result.doc } : item
-          )
+          prev.map((item) => (item.doc.id === entry.doc.id ? { ...item, doc: result.doc } : item)),
         );
       }
 
@@ -309,35 +283,26 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
 
       if (extractedQuestions.length === 0) {
         setBatchError(
-          'No questions could be extracted from the uploaded documents. Check any scanned, encrypted, or invalid PDFs flagged above.'
+          'No questions could be extracted from the uploaded documents. Check any scanned, encrypted, or invalid PDFs flagged above.',
         );
         return;
       }
 
       // Deterministic Syllabus mapping
       const primarySubjectName =
-        processedDocs.find((d) => d.metadata.subjectName)?.metadata.subjectName ||
-        'PYQ Analysis';
+        processedDocs.find((d) => d.metadata.subjectName)?.metadata.subjectName || 'PYQ Analysis';
       const primarySubjectId = processedDocs.find((d) => d.metadata.subjectId)?.metadata.subjectId;
-      let enrichedQuestions = mapQuestionsToSyllabus(
-        extractedQuestions,
-        syllabusSubjects,
-        primarySubjectId
-      );
+      let enrichedQuestions = mapQuestionsToSyllabus(extractedQuestions, syllabusSubjects, primarySubjectId);
 
       // AI classification + pattern similarity pass across bounded chunks
-      setProgressMessage(`Analysing ${enrichedQuestions.length} extracted questions...`);
+      setProgressMessage(`Sorting ${enrichedQuestions.length} questions`);
       let aiStatus: PyqPatternReport['aiAnalysisStatus'] = 'deterministic_only';
       let aiNotice: string | undefined;
       let aiGroups: PyqPatternReport['similarityGroups'] = [];
 
       try {
         const { chunkQuestionsForPyqAnalysis } = await import('@/utils/sprint4Helpers');
-        const { batches, truncatedCount } = chunkQuestionsForPyqAnalysis(
-          enrichedQuestions,
-          200,
-          600
-        );
+        const { batches, truncatedCount } = chunkQuestionsForPyqAnalysis(enrichedQuestions, 200, 600);
         const syllabusPayload = syllabusSubjects.map((s) => ({
           id: s.id,
           name: s.name,
@@ -352,9 +317,7 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
         for (let bIdx = 0; bIdx < batches.length; bIdx += 1) {
           const chunk = batches[bIdx];
           if (batches.length > 1) {
-            setProgressMessage(
-              `Analysing chunk ${bIdx + 1}/${batches.length} (${enrichedQuestions.length} questions)...`
-            );
+            setProgressMessage(`Sorting questions, part ${bIdx + 1} of ${batches.length}`);
           }
           const aiRes = await analyzePyqPatternsWithAi({
             questions: chunk.map((q) => ({
@@ -396,21 +359,20 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
             commandWord: q.commandWord || enr.commandWord || undefined,
             conceptTag: enr.conceptTag || undefined,
             topicConfidence: enr.topicConfidence || q.topicConfidence,
-            needsReview:
-              q.extractionConfidence === 'low' || enr.topicConfidence === 'low',
+            needsReview: q.extractionConfidence === 'low' || enr.topicConfidence === 'low',
           };
         });
 
         aiStatus = truncatedCount > 0 ? 'deterministic_only' : 'completed';
         if (truncatedCount > 0) {
-          aiNotice = `AI pattern classification covered the first ${enrichedQuestions.length - truncatedCount} questions; ${truncatedCount} additional question(s) used deterministic similarity counts only (600-question batch limit).`;
+          aiNotice = `AI looked at the first ${enrichedQuestions.length - truncatedCount} questions. The other ${truncatedCount} were only counted.`;
         }
       } catch (err) {
         aiStatus = 'ai_unavailable';
         aiNotice =
           err instanceof ExamAIError
-            ? `AI pattern classifier unavailable (${err.message}). Showing deterministic frequency, marks, command-word, and keyword similarity counts only.`
-            : 'Backend AI classifier unreachable. Showing deterministic extraction counts and local similarity clustering.';
+            ? `AI could not help this time (${err.message}). These are plain counts.`
+            : 'AI could not be reached. These are plain counts.';
       }
 
       if (cancelledRef.current) return;
@@ -441,7 +403,7 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
       }
       addToast({
         type: 'success',
-        message: `Extracted ${saved.summary.totalExtractedQuestions} questions across ${saved.summary.papersProcessed} paper(s).`,
+        message: `Found ${saved.summary.totalExtractedQuestions} questions`,
       });
     } finally {
       setIsProcessing(false);
@@ -469,7 +431,7 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
   const handleRebuildReport = (
     nextQuestions: PyqExtractedQuestion[],
     nextGroups: PyqPatternReport['similarityGroups'],
-    immediate: boolean = false
+    immediate: boolean = false,
   ) => {
     if (!activeReport) return;
     const rebuilt = buildPyqPatternReport({
@@ -504,24 +466,17 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
         questions={activeReport.questions}
         similarityGroups={activeReport.similarityGroups}
         syllabusSubjects={syllabusSubjects}
-        isDark={isDark}
-        accentColor={accentColor}
-        contrastText={contrastText}
         onUpdateQuestion={(id, patch) => {
-          const next = activeReport.questions.map((q) =>
-            q.id === id ? { ...q, ...patch } : q
-          );
+          const next = activeReport.questions.map((q) => (q.id === id ? { ...q, ...patch } : q));
           handleRebuildReport(next, activeReport.similarityGroups);
         }}
         onRemoveQuestion={(id) => {
-          const next = activeReport.questions.map((q) =>
-            q.id === id ? { ...q, removed: true } : q
-          );
+          const next = activeReport.questions.map((q) => (q.id === id ? { ...q, removed: true } : q));
           handleRebuildReport(next, activeReport.similarityGroups, true);
         }}
         onUpdateGroupStatus={(groupId, status) => {
           const nextGroups = activeReport.similarityGroups.map((g) =>
-            g.id === groupId ? { ...g, reviewStatus: status } : g
+            g.id === groupId ? { ...g, reviewStatus: status } : g,
           );
           handleRebuildReport(activeReport.questions, nextGroups, true);
         }}
@@ -543,22 +498,17 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
         report={activeReport}
         existingQuestionBank={questionBank}
         searchQuery={searchQuery}
-        isDark={isDark}
-        accentColor={accentColor}
-        contrastText={contrastText}
         onEditReview={() => setStage('review')}
         onNewAnalysis={() => setStage('upload')}
         onUpdateGroupStatus={(groupId, status) => {
           const nextGroups = activeReport.similarityGroups.map((g) =>
-            g.id === groupId ? { ...g, reviewStatus: status } : g
+            g.id === groupId ? { ...g, reviewStatus: status } : g,
           );
           handleRebuildReport(activeReport.questions, nextGroups);
         }}
         onSaveToQuestionBank={async (chosen) => {
           const existingNorms = new Set(
-            questionBank.map((b) =>
-              b.questionText.toLowerCase().replace(/\s+/g, ' ').trim()
-            )
+            questionBank.map((b) => b.questionText.toLowerCase().replace(/\s+/g, ' ').trim()),
           );
           let savedCount = 0;
           let skippedDuplicates = 0;
@@ -583,8 +533,8 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
                 typeof q.marks === 'number' && q.marks >= 7
                   ? 'hard'
                   : typeof q.marks === 'number' && q.marks <= 3
-                  ? 'easy'
-                  : 'medium',
+                    ? 'easy'
+                    : 'medium',
               personalRating: 3,
               examYear: q.examYear,
               examSourceName: `${q.sourceFilename} (p.${q.pageNumber})`,
@@ -615,9 +565,6 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
       isProcessing={isProcessing}
       progressMessage={progressMessage}
       batchError={batchError}
-      isDark={isDark}
-      accentColor={accentColor}
-      contrastText={contrastText}
       onAddFiles={handleAddFiles}
       onUpdateMetadata={handleUpdateMetadata}
       onRemoveFile={handleRemoveFile}
@@ -634,18 +581,18 @@ export const PyqPatternExplorer: React.FC<PyqPatternExplorerProps> = ({
           setActiveReport(loaded);
           setStage('report');
         } else {
-          addToast({ type: 'error', message: 'Saved report could not be loaded.' });
+          addToast({ type: 'error', message: 'This report could not be opened.' });
         }
       }}
       onDeleteSavedReport={async (reportId) => {
         await deletePyqPatternReport(reportId);
         await refreshHistory();
-        addToast({ type: 'info', message: 'Deleted PYQ pattern report' });
+        addToast({ type: 'info', message: 'Report deleted' });
       }}
       onClearAllReports={async () => {
         await clearAllPyqPatternReports();
         await refreshHistory();
-        addToast({ type: 'info', message: 'Cleared all saved PYQ pattern reports' });
+        addToast({ type: 'info', message: 'All reports deleted' });
       }}
     />
   );

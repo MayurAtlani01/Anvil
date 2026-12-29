@@ -65,7 +65,7 @@ const CLIENT_ID = 'anvil-chrome-extension';
 const EXPIRY_MARGIN_MS = 30_000;
 
 const AI_ROUTES =
-  /^\/api\/(summarize|explain|translate|flashcards\/generate|interview\/evaluate|exam\/(revision-notes|quiz)\/generate|exam\/pyq-patterns\/(analyze|extract-pdf))$/;
+  /^\/api\/(summarize|explain|translate|flashcards\/generate|interview\/evaluate|exam\/(revision-notes|quiz)\/generate|exam\/formulas\/read|exam\/pyq-patterns\/(analyze|extract-pdf))$/;
 const LIBRARY_ROUTES = /^\/api\/(exam\/(?!revision-notes|bookmarks|[^/]+\/my$)|interview\/(questions|rounds|categories)$)/;
 
 /** Routes that work without an account. Everything else needs a session. */

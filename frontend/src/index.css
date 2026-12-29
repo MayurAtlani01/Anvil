@@ -13,16 +13,56 @@
     --anvil-accent-surface: rgba(var(--anvil-accent-rgb, 255, 104, 69), 0.10);
     --anvil-accent-surface-hover: rgba(var(--anvil-accent-rgb, 255, 104, 69), 0.18);
     --anvil-accent-border: rgba(var(--anvil-accent-rgb, 255, 104, 69), 0.28);
-    --anvil-bg: #0D0F10;
-    --anvil-panel: #111315;
-    --anvil-card: #17191C;
-    --anvil-border: #292C30;
+    --anvil-on-accent: #111111;
+    --anvil-bg: #111111;
+    --anvil-panel: #111111;
+    --anvil-card: #1B1B1B;
+    --anvil-border: #2A2A2A;
+
+    --panel-canvas: #111111;
+    --panel-card: #1B1B1B;
+    --panel-raised: #222222;
+    --panel-line: #2A2A2A;
+    --panel-ink: #F5F5F5;
+    --panel-soft: #A7A7A7;
+    --panel-faint: #8C8C8C;
+  }
+
+  :root.light {
+    --panel-canvas: #F6F6F6;
+    --panel-card: #FFFFFF;
+    --panel-raised: #EFEFEF;
+    --panel-line: #E2E2E2;
+    --panel-ink: #111111;
+    --panel-soft: #555555;
+    --panel-faint: #707070;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    @apply focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent;
+  }
+
+  /* Small text buttons are pills, as on the website. Larger blocks use rounded-xl and stay cards. */
+  button.rounded-md,
+  button.rounded-lg,
+  a.rounded-lg,
+  label.rounded-lg {
+    border-radius: 9999px;
+  }
+
+  select,
+  input:not([type='checkbox']):not([type='radio']):not([type='color']) {
+    min-height: 2.25rem;
   }
 
   body {
     @apply m-0 p-0 font-sans antialiased overflow-x-hidden;
-    background-color: #0D0F10;
-    color: #F5F5F4;
+    background-color: #111111;
+    color: #F5F5F5;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
 
@@ -53,4 +93,38 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+/* The one huge word on a Home page, fading into the background like the website's headlines */
+.big-word {
+  font-size: clamp(3.5rem, 23vw, 7rem);
+  line-height: 0.92;
+  font-weight: 900;
+  letter-spacing: -0.065em;
+  color: transparent;
+  background: linear-gradient(
+    180deg,
+    var(--anvil-accent) 35%,
+    color-mix(in srgb, var(--anvil-accent) 30%, var(--panel-canvas)) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  padding-right: 0.08em;
+}
+
+.home-glow {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 9rem;
+  pointer-events: none;
+  background: radial-gradient(75% 100% at 50% 100%, rgba(var(--anvil-accent-rgb), 0.28), transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ExternalLink } from 'lucide-react';
+import { Button, fieldClass, labelClass } from '@/panel/ui';
 import { Modal } from '@/components/Modal';
 import { DifficultyLevel, ExamBankQuestion, SyllabusSubject } from '@/types';
 import { StarRating } from './StarRating';
@@ -15,9 +15,6 @@ interface SaveQuestionModalProps {
     title?: string;
   } | null;
   syllabusSubjects: SyllabusSubject[];
-  isDark: boolean;
-  accentColor: string;
-  contrastText: string;
   onClose: () => void;
   onSubmit: (question: ExamBankQuestion) => Promise<void>;
 }
@@ -27,9 +24,6 @@ export const SaveQuestionModal: React.FC<SaveQuestionModalProps> = ({
   initialQuestion,
   prefillSelection,
   syllabusSubjects,
-  isDark,
-  accentColor,
-  contrastText,
   onClose,
   onSubmit,
 }) => {
@@ -55,7 +49,7 @@ export const SaveQuestionModal: React.FC<SaveQuestionModalProps> = ({
       prefillSelection && !initialQuestion
         ? suggestSyllabusMatch(syllabusSubjects, prefillSelection)
         : { confidence: 'none' as const },
-    [syllabusSubjects, prefillSelection, initialQuestion]
+    [syllabusSubjects, prefillSelection, initialQuestion],
   );
 
   useEffect(() => {
@@ -147,79 +141,47 @@ export const SaveQuestionModal: React.FC<SaveQuestionModalProps> = ({
     }
   };
 
-  const inputClass = `w-full p-2 rounded-md text-xs focus:outline-none border ${
-    isDark
-      ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'
-      : 'bg-[#FFFFFF] border-[#D1D5DB] text-[#111827] placeholder:text-[#9CA3AF]'
-  }`;
-
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={initialQuestion ? 'Edit Saved Question' : 'Save to Personal Question Bank'}
-      description={
-        prefillSelection
-          ? 'Review and edit the captured webpage selection before saving.'
-          : 'Add a practice question with tags, rating, and personal notes.'
-      }
+      title={initialQuestion ? 'Edit question' : 'Add question'}
       footer={
         <>
-          <button
-            type="button"
-            onClick={onClose}
-            className={`px-3 py-1.5 text-xs rounded cursor-pointer ${
-              isDark ? 'text-[#A7A9AD] hover:bg-[#17191C]' : 'text-[#6B7280] hover:bg-[#F3F4F6]'
-            }`}
-          >
-            Cancel
-          </button>
-          <button
+          <Button
+            kind="main"
+            className="flex-1"
             type="submit"
             form="anvil-exam-question-bank-form"
             disabled={isSaving || !questionText.trim()}
-            style={{ backgroundColor: accentColor, color: contrastText }}
-            className="px-3.5 py-1.5 text-xs font-bold disabled:opacity-50 rounded shadow-subtle flex items-center gap-1 cursor-pointer"
           >
-            <Check className="w-3.5 h-3.5" />
-            <span>{initialQuestion ? 'Save Changes' : 'Save Question'}</span>
-          </button>
+            Save
+          </Button>
         </>
       }
     >
-      <form id="anvil-exam-question-bank-form" onSubmit={handleSave} className="space-y-3 text-xs">
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Question Text *
-          </label>
+      <form id="anvil-exam-question-bank-form" onSubmit={handleSave} className="space-y-4">
+        <label className={labelClass}>
+          Question
           <textarea
             rows={4}
             autoFocus
             value={questionText}
             onChange={(e) => setQuestionText(e.target.value)}
-            placeholder="Edit or write the full exam question..."
-            className={`${inputClass} resize-y`}
+            className={`${fieldClass} resize-y`}
           />
-        </div>
+        </label>
 
         {/* Source URL Banner */}
         {sourceUrl && (
-          <div
-            className={`p-2 rounded-lg border flex items-center justify-between gap-2 text-[10px] ${
-              isDark ? 'bg-[#17191C] border-[#292C30] text-[#A7A9AD]' : 'bg-[#F9FAFB] border-[#E5E7EB] text-[#4B5563]'
-            }`}
+          <a
+            href={sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block text-sm text-soft truncate hover:text-ink"
           >
-            <span className="truncate">Source: {sourceTitle || sourceUrl}</span>
-            <a
-              href={sourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ color: accentColor }}
-              className="shrink-0 inline-flex items-center gap-0.5 font-semibold"
-            >
-              <ExternalLink className="w-3 h-3" />
-            </a>
-          </div>
+            From <span className="font-bold text-accent">{sourceTitle || sourceUrl}</span>
+          </a>
         )}
 
         {/* Syllabus Suggestion Banner */}
@@ -227,8 +189,6 @@ export const SaveQuestionModal: React.FC<SaveQuestionModalProps> = ({
           suggestion={syllabusSuggestion}
           currentSubjectId={subjectId}
           currentChapterId={chapterId}
-          isDark={isDark}
-          accentColor={accentColor}
           onApply={(sid, cid) => {
             setSubjectId(sid);
             setChapterId(cid || '');
@@ -240,36 +200,32 @@ export const SaveQuestionModal: React.FC<SaveQuestionModalProps> = ({
         />
 
         {/* Syllabus Subject & Chapter */}
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Subject
-            </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelClass}>
+            Subject
             <select
               value={subjectId}
               onChange={(e) => {
                 setSubjectId(e.target.value);
                 setChapterId('');
               }}
-              className={inputClass}
+              className={fieldClass}
             >
-              <option value="">Unassigned</option>
+              <option value="">None</option>
               {syllabusSubjects.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
               ))}
             </select>
-          </div>
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Chapter
-            </label>
+          </label>
+          <label className={labelClass}>
+            Chapter
             <select
               value={chapterId}
               disabled={!subjectId || availableChapters.length === 0}
               onChange={(e) => setChapterId(e.target.value)}
-              className={`${inputClass} disabled:opacity-50`}
+              className={fieldClass}
             >
               <option value="">None</option>
               {availableChapters.map((ch) => (
@@ -278,64 +234,54 @@ export const SaveQuestionModal: React.FC<SaveQuestionModalProps> = ({
                 </option>
               ))}
             </select>
-          </div>
+          </label>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Topic (Optional)
-            </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelClass}>
+            Topic
             <input
               type="text"
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder="e.g. Deadlocks"
-              className={inputClass}
+              className={fieldClass}
             />
-          </div>
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Difficulty
-            </label>
+          </label>
+          <label className={labelClass}>
+            Difficulty
             <select
               value={difficulty}
               onChange={(e) => setDifficulty(e.target.value as DifficultyLevel)}
-              className={inputClass}
+              className={fieldClass}
             >
               <option value="easy">Easy</option>
               <option value="medium">Medium</option>
               <option value="hard">Hard</option>
             </select>
-          </div>
+          </label>
         </div>
 
-        {/* 1-5 Star Personal Difficulty Rating */}
-        <div className="flex items-center justify-between p-2 rounded-lg border border-zinc-200/60 dark:border-zinc-800">
-          <span className={`text-[11px] font-semibold ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Personal Difficulty Rating
-          </span>
+        {/* 1-5 Star How hard for me */}
+        <div className="flex items-center justify-between">
+          <span className={labelClass}>How hard for me</span>
           <StarRating value={personalRating} onChange={setPersonalRating} size="md" />
         </div>
 
         {/* Optional Known Exam Source / Year */}
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Exam Source (Optional)
-            </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelClass}>
+            Exam
             <input
               type="text"
               value={examSourceName}
               onChange={(e) => setExamSourceName(e.target.value)}
               placeholder="e.g. GATE CS"
-              className={inputClass}
+              className={fieldClass}
             />
-          </div>
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Exam Year (Optional)
-            </label>
+          </label>
+          <label className={labelClass}>
+            Year
             <input
               type="number"
               min={1950}
@@ -343,63 +289,53 @@ export const SaveQuestionModal: React.FC<SaveQuestionModalProps> = ({
               value={examYear}
               onChange={(e) => setExamYear(e.target.value)}
               placeholder="e.g. 2024"
-              className={inputClass}
+              className={fieldClass}
             />
-          </div>
+          </label>
         </div>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Tags (comma-separated)
-          </label>
+        <label className={labelClass}>
+          Tags
           <input
             type="text"
             value={tagsInput}
             onChange={(e) => setTagsInput(e.target.value)}
             placeholder="numerical, important, tricky"
-            className={inputClass}
+            className={fieldClass}
           />
-        </div>
+        </label>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Personal Notes (Optional)
-          </label>
+        <label className={labelClass}>
+          My note
           <textarea
             rows={2}
             value={personalNotes}
             onChange={(e) => setPersonalNotes(e.target.value)}
-            placeholder="Watch out for edge cases or formula assumptions..."
-            className={`${inputClass} resize-none`}
+            className={`${fieldClass} resize-none`}
           />
-        </div>
+        </label>
 
-        <div>
-          <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-            Answer / Solution (Optional)
-          </label>
+        <label className={labelClass}>
+          Answer
           <textarea
             rows={2}
             value={solutionText}
             onChange={(e) => setSolutionText(e.target.value)}
-            placeholder="Your reference answer or derivation..."
-            className={`${inputClass} resize-none`}
+            className={`${fieldClass} resize-none`}
           />
-        </div>
+        </label>
 
         {!prefillSelection && (
-          <div>
-            <label className={`block text-[11px] font-semibold mb-1 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
-              Source URL (Optional)
-            </label>
+          <label className={labelClass}>
+            Link
             <input
               type="url"
               value={sourceUrl}
               onChange={(e) => setSourceUrl(e.target.value)}
               placeholder="https://..."
-              className={`${inputClass} font-mono`}
+              className={`${fieldClass} font-mono`}
             />
-          </div>
+          </label>
         )}
       </form>
     </Modal>

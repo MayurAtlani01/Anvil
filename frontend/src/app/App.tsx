@@ -1,17 +1,11 @@
 import React, { useEffect } from 'react';
 import { SurfaceType } from '@/types';
 import { useModeStore } from '@/store/useModeStore';
-import { useReadingStore } from '@/store/useReadingStore';
 import { useExamStore } from '@/store/useExamStore';
-import { useToastStore } from '@/store/useToastStore';
 import { onRuntimeMessage } from '@/messaging/helpers';
 import { SidePanelShell } from '@/components/SidePanelShell';
 import { PopupShell } from '@/components/PopupShell';
 import { ToastContainer } from '@/components/Toast';
-import { ReadingView } from '@/modes/reading/ReadingView';
-import { InterviewView } from '@/modes/interview/InterviewView';
-import { ExamView } from '@/modes/exam/ExamView';
-
 import { useThemeStore } from '@/store/useThemeStore';
 
 interface AppProps {
@@ -19,9 +13,7 @@ interface AppProps {
 }
 
 export const App: React.FC<AppProps> = ({ surface }) => {
-  const { mode, hydrate, setMode, setTabContext } = useModeStore();
-  const { explainSelection, startTTS, setPageContext } = useReadingStore();
-  const { addToast } = useToastStore();
+  const { hydrate, setMode, setTabContext } = useModeStore();
 
   useEffect(() => {
     hydrate();
@@ -37,7 +29,6 @@ export const App: React.FC<AppProps> = ({ surface }) => {
             url: activeTab.url || '',
             title: activeTab.title || '',
           });
-          setPageContext(activeTab.title || 'Web Page', activeTab.url || '', '');
         }
       });
     }
@@ -66,22 +57,6 @@ export const App: React.FC<AppProps> = ({ surface }) => {
           });
           setMode('exam', action);
           return;
-        }
-
-        setPageContext(selection.title, selection.url, selection.text);
-
-        if (action === 'explain') {
-          setMode('reading', 'explanation');
-          explainSelection(selection.text);
-          addToast({ type: 'info', message: 'Analyzing selected text...' });
-        } else if (action === 'read') {
-          setMode('reading', 'summary');
-          startTTS(selection.text);
-          addToast({ type: 'info', message: 'Reading text aloud (TTS)' });
-        } else if (action === 'note') {
-          setMode('reading', 'notes');
-        } else if (action === 'flashcard') {
-          setMode('reading', 'summary');
         }
       } else if (message.type === 'NAVIGATE_MODE') {
         setMode(message.mode, message.subView);
@@ -115,7 +90,7 @@ export const App: React.FC<AppProps> = ({ surface }) => {
         chrome.storage.onChanged.removeListener(handleStorageChange);
       }
     };
-  }, [hydrate, setMode, setTabContext, setPageContext, explainSelection, startTTS, addToast]);
+  }, [hydrate, setMode, setTabContext]);
 
   if (surface === 'popup') {
     return (

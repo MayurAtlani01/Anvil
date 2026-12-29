@@ -19,15 +19,11 @@ interface SelectionSnapshot {
   range: Range;
 }
 
-interface ExamSelectionManagerProps {
-  accentColor: string;
-}
-
 /**
  * Exam-only webpage selection capture manager.
  * Mounted strictly when activeMode === 'exam' and cleans up all listeners on unmount.
  */
-export const ExamSelectionManager: React.FC<ExamSelectionManagerProps> = ({ accentColor }) => {
+export const ExamSelectionManager: React.FC = () => {
   const [selection, setSelection] = useState<SelectionSnapshot | null>(null);
   const isSelectingRef = useRef(false);
 
@@ -230,11 +226,6 @@ export const ExamSelectionManager: React.FC<ExamSelectionManagerProps> = ({ acce
   }
 
   return (
-    <ExamSelectionToolbar
-      rect={selection.rect}
-      accentColor={accentColor}
-      onAction={handleAction}
-      onClose={() => setSelection(null)}
-    />
+    <ExamSelectionToolbar rect={selection.rect} onAction={handleAction} onClose={() => setSelection(null)} />
   );
 };

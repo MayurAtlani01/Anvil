@@ -171,3 +171,33 @@ export async function analyzePyqPatternsWithAi(
     payload
   );
 }
+
+export interface ReadFormula {
+  name: string;
+  /** LaTeX without $ signs. */
+  formula: string;
+  explanation: string;
+  variables: Array<{ symbol: string; meaning: string }>;
+}
+
+/** The hosting takes about 4.5 MB in one request; a phone photo can be more, and needs far less to be read. */
+const MAX_PHOTO_BYTES = 3 * 1024 * 1024;
+const MAX_PHOTO_SIDE = 2200;
+
+async function shrinkPhoto(file: File): Promise<File> {
+  if (!file.type.startsWith('image/') || file.size <= MAX_PHOTO_BYTES) return file;
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, MAX_PHOTO_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
+  canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return new File([await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 })], 'photo.jpg', { type: 'image/jpeg' });
+}
+
+/** Read the formulas in a photo or a short PDF. */
+export async function readFormulasFromFile(file: File): Promise<ReadFormula[]> {
+  const { formulas } = await examRequest<{ formulas: ReadFormula[] }>('/api/exam/formulas/read', {
+    upload: await toUpload(await shrinkPhoto(file)),
+  });
+  return formulas;
+}

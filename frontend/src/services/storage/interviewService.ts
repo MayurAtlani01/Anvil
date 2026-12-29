@@ -101,9 +101,6 @@ export class StorageInterviewService implements InterviewService {
 
     const queryStr = params.toString() ? `?${params.toString()}` : '';
     const apiData = await apiFetch<Question[]>(`/api/interview/questions${queryStr}`);
-    if (apiData !== null) {
-      return apiData;
-    }
 
     let questions = await this.getAllQuestions();
     const round = DEFAULT_INTERVIEW_ROUNDS.find((r) => r.id === roundId);
@@ -114,7 +111,10 @@ export class StorageInterviewService implements InterviewService {
     if (difficulty) {
       questions = questions.filter((q) => q.difficulty === difficulty);
     }
-    return questions;
+    // Questions added while signed out are only in this browser, so they are shown next to the server's.
+    const fromServer = apiData ?? [];
+    const known = new Set(fromServer.map((q) => q.id));
+    return [...questions.filter((q) => !known.has(q.id)), ...fromServer];
   }
 
   async startSession(roundId: string, difficulty?: DifficultyLevel): Promise<InterviewSession> {

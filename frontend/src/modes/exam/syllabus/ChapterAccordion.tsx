@@ -1,13 +1,7 @@
 import React from 'react';
-import {
-  ChevronDown,
-  ChevronRight,
-  ArrowUp,
-  ArrowDown,
-  Plus,
-  Pencil,
-  Trash2,
-} from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, Pencil, Plus, Trash2 } from 'lucide-react';
+import { RowMenu } from '@/panel/list';
+import { cn } from '@/utils/cn';
 import { SyllabusChapter, SyllabusTopic } from '@/types';
 import { calculateChapterProgress } from './progressUtils';
 import { TopicRow } from './TopicRow';
@@ -19,9 +13,6 @@ interface ChapterAccordionProps {
   canMoveDown: boolean;
   topicFilter: 'all' | 'pending' | 'completed';
   searchQuery: string;
-  isDark: boolean;
-  accentColor: string;
-  contrastText: string;
   onToggleExpand: () => void;
   onMove: (direction: 'up' | 'down') => void;
   onEditChapter: () => void;
@@ -39,9 +30,6 @@ export const ChapterAccordion: React.FC<ChapterAccordionProps> = ({
   canMoveDown,
   topicFilter,
   searchQuery,
-  isDark,
-  accentColor,
-  contrastText,
   onToggleExpand,
   onMove,
   onEditChapter,
@@ -68,168 +56,60 @@ export const ChapterAccordion: React.FC<ChapterAccordionProps> = ({
   });
 
   return (
-    <div
-      className={`rounded-xl border overflow-hidden ${
-        isDark ? 'bg-[#17191C] border-[#24272B]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
-      }`}
-    >
-      {/* Chapter Header */}
-      <div className="px-2.5 py-2 flex items-center justify-between gap-2">
+    <div className="border-t border-line">
+      <div className="flex items-center gap-1">
         <button
           type="button"
+          aria-expanded={isExpanded}
           onClick={onToggleExpand}
-          className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+          className="flex-1 min-w-0 flex items-center gap-2 py-3 text-left"
         >
-          {isExpanded ? (
-            <ChevronDown className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`} />
-          ) : (
-            <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`} />
-          )}
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className={`text-[11px] font-bold truncate ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-                {chapter.title}
-              </span>
-              <span
-                className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded-full"
-                style={{
-                  backgroundColor: `${accentColor}16`,
-                  color: accentColor,
-                }}
-              >
-                {progress.completed}/{progress.total} • {progress.percentage}%
-              </span>
-            </div>
-            {chapter.description && (
-              <p className={`text-[10px] truncate mt-0.5 ${isDark ? 'text-[#73767C]' : 'text-[#6B7280]'}`}>
-                {chapter.description}
-              </p>
-            )}
-          </div>
-        </button>
-
-        {/* Chapter Controls */}
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            disabled={!canMoveUp}
-            onClick={() => onMove('up')}
-            title="Move chapter up"
-            className={`p-1 rounded transition-colors cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed ${
-              isDark
-                ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#111315]'
-                : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]'
-            }`}
-          >
-            <ArrowUp className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            disabled={!canMoveDown}
-            onClick={() => onMove('down')}
-            title="Move chapter down"
-            className={`p-1 rounded transition-colors cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed ${
-              isDark
-                ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#111315]'
-                : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]'
-            }`}
-          >
-            <ArrowDown className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={onAddTopic}
-            title="Add topic"
-            style={{ color: accentColor }}
-            className={`p-1 rounded transition-colors cursor-pointer ${
-              isDark ? 'hover:bg-[#111315]' : 'hover:bg-[#F3F4F6]'
-            }`}
-          >
-            <Plus className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={onEditChapter}
-            title="Edit chapter"
-            className={`p-1 rounded transition-colors cursor-pointer ${
-              isDark
-                ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#111315]'
-                : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]'
-            }`}
-          >
-            <Pencil className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={onDeleteChapter}
-            title="Delete chapter"
-            className="p-1 rounded text-[#73767C] hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
-        </div>
-      </div>
-
-      {/* Chapter Progress Bar */}
-      <div className="px-2.5 pb-2">
-        <div
-          className="anvil-exam-progress-track"
-          style={{
-            height: 4,
-            backgroundColor: isDark ? '#111315' : '#E5E7EB',
-          }}
-        >
-          <div
-            className="anvil-exam-progress-fill"
-            style={{
-              width: `${progress.percentage}%`,
-              backgroundColor: accentColor,
-            }}
+          <ChevronDown
+            className={cn('w-4 h-4 shrink-0 text-soft transition-transform', !isExpanded && '-rotate-90')}
           />
-        </div>
+          <span className="flex-1 min-w-0">
+            <span className="block text-sm font-bold leading-snug [overflow-wrap:anywhere]">
+              {chapter.title}
+            </span>
+            {chapter.description && <span className="block text-xs text-faint">{chapter.description}</span>}
+          </span>
+          <span
+            className={cn('text-xs font-bold', progress.percentage === 100 ? 'text-accent' : 'text-faint')}
+          >
+            {progress.completed}/{progress.total}
+          </span>
+        </button>
+        <RowMenu
+          label={`Options for ${chapter.title}`}
+          items={[
+            { icon: Plus, label: 'Add topic', onClick: onAddTopic },
+            { icon: Pencil, label: 'Edit', onClick: onEditChapter },
+            canMoveUp && { icon: ArrowUp, label: 'Move up', onClick: () => onMove('up') },
+            canMoveDown && { icon: ArrowDown, label: 'Move down', onClick: () => onMove('down') },
+            { icon: Trash2, label: 'Delete', onClick: onDeleteChapter, danger: true },
+          ]}
+        />
       </div>
 
-      {/* Topics List */}
       {isExpanded && (
-        <div
-          className={`px-2.5 pb-2.5 pt-1.5 border-t space-y-1.5 ${
-            isDark ? 'border-[#202327] bg-[#131518]' : 'border-[#F3F4F6] bg-[#F9FAFB]'
-          }`}
-        >
-          {visibleTopics.length === 0 ? (
-            <div className="flex items-center justify-between py-1.5 px-1">
-              <span className={`text-[10px] ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                {chapter.topics.length === 0
-                  ? 'No topics added yet.'
-                  : 'No topics match the current filter.'}
-              </span>
-              {chapter.topics.length === 0 && (
-                <button
-                  type="button"
-                  onClick={onAddTopic}
-                  style={{ color: accentColor }}
-                  className="text-[10px] font-semibold hover:underline cursor-pointer"
-                >
-                  + Add Topic
-                </button>
-              )}
-            </div>
-          ) : (
-            visibleTopics.map((topic) => (
-              <TopicRow
-                key={topic.id}
-                topic={topic}
-                isDark={isDark}
-                accentColor={accentColor}
-                contrastText={contrastText}
-                onToggle={() => onToggleTopic(topic.id)}
-                onEdit={() => onEditTopic(topic)}
-                onDelete={() => onDeleteTopic(topic.id)}
-              />
-            ))
+        <ul className="pl-6 pb-2">
+          {visibleTopics.map((topic) => (
+            <TopicRow
+              key={topic.id}
+              topic={topic}
+              onToggle={() => onToggleTopic(topic.id)}
+              onEdit={() => onEditTopic(topic)}
+              onDelete={() => onDeleteTopic(topic.id)}
+            />
+          ))}
+          {chapter.topics.length === 0 && (
+            <li>
+              <button type="button" onClick={onAddTopic} className="py-2 text-sm font-bold text-accent">
+                Add a topic
+              </button>
+            </li>
           )}
-        </div>
+        </ul>
       )}
     </div>
   );
