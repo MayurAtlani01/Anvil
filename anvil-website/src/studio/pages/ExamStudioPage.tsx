@@ -25,6 +25,7 @@ import {
 } from '@/studio/utils/timedExamHelpers';
 import { runMappingThenEvaluate } from '@/studio/utils/studioReliability';
 import type { ExamDifficulty, ExamGenMode, ExamQuestionType, SectionPatternSpec } from '@/studio/types/studio';
+import { MathText } from '../components/MathText';
 
 const THEORY_QUESTION_TYPES: Array<{ id: ExamQuestionType; label: string }> = [
   { id: 'short_answer', label: 'Short' },
@@ -829,7 +830,7 @@ export const ExamStudioPage: React.FC = () => {
                   <div className="flex items-start gap-3">
                     <span className="font-black text-[#FF6B5A]">{q.questionNumber}</span>
                     <div className="flex-1 min-w-0">
-                      <p className="leading-relaxed">{q.questionText}</p>
+                      <p className="leading-relaxed"><MathText text={q.questionText} /></p>
                       {q.sourceProvenance.length > 0 && (
                         <p className="no-print text-sm text-[#737373] mt-1">
                           {q.sourceProvenance.map((s) => `${s.filename}${s.pageNumber ? `, page ${s.pageNumber}` : ''}`).join(' · ')}
@@ -963,7 +964,7 @@ export const ExamStudioPage: React.FC = () => {
           {currentQuestion && (
             <div className="space-y-5">
               <div className="flex items-start gap-4">
-                <h1 className="flex-1 font-extrabold tracking-tight leading-snug text-2xl sm:text-3xl">{currentQuestion.questionText}</h1>
+                <h1 className="flex-1 font-extrabold tracking-tight leading-snug text-2xl sm:text-3xl"><MathText text={currentQuestion.questionText} /></h1>
                 <span className="shrink-0 mt-1 text-[#A7A7A7]">{currentQuestion.marks} marks</span>
               </div>
               {!currentQuestion.evaluationSupported && <Notice>{currentQuestion.evaluationSupportNote}</Notice>}
@@ -1150,7 +1151,7 @@ export const ExamStudioPage: React.FC = () => {
                   <Panel className="space-y-4">
                     <div className="flex items-start gap-4">
                       <h2 className="flex-1 font-bold leading-snug">
-                        <span className="text-[#FF6B5A]">{q.questionNumber}</span> {q.questionText}
+                        <span className="text-[#FF6B5A]">{q.questionNumber}</span> <MathText text={q.questionText} />
                       </h2>
                       <span className="shrink-0 font-black tracking-tight text-2xl">
                         {effectiveMarks}
@@ -1162,14 +1163,14 @@ export const ExamStudioPage: React.FC = () => {
                       <p className="text-sm text-[#A7A7A7]">Not checked.</p>
                     ) : (
                       <>
-                        {ev.conceptualCorrectness && <p className="text-[#C9C9C9]">{ev.conceptualCorrectness}</p>}
+                        {ev.conceptualCorrectness && <p className="text-[#C9C9C9]"><MathText text={ev.conceptualCorrectness} /></p>}
                         <div className="grid md:grid-cols-2 gap-5 text-sm">
                           {ev.importantPointsCovered.length > 0 && (
                             <div>
                               <h3 className="font-bold text-[#34D399] mb-1.5">You got</h3>
                               <ul className="space-y-1.5 list-disc pl-4 marker:text-[#34D399]">
                                 {ev.importantPointsCovered.map((pt, i) => (
-                                  <li key={i}>{pt}</li>
+                                  <li key={i}><MathText text={pt} /></li>
                                 ))}
                               </ul>
                             </div>
@@ -1179,7 +1180,7 @@ export const ExamStudioPage: React.FC = () => {
                               <h3 className="font-bold text-[#FF6B5A] mb-1.5">To fix</h3>
                               <ul className="space-y-1.5 list-disc pl-4 marker:text-[#FF6B5A]">
                                 {toImprove.map((pt, i) => (
-                                  <li key={i}>{pt}</li>
+                                  <li key={i}><MathText text={pt} /></li>
                                 ))}
                               </ul>
                             </div>

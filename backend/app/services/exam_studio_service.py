@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.db.models import GeneratedExam, GeneratedExamQuestion, StudioResource, StudioSubject
 from app.schemas.studio import MockExamGenerateRequest, StudioCapabilitiesResponse
 from app.services.ai_service import (
+    FORMULA_RULE,
     _sanitize_untrusted_delimiters,
     ai_service,
     empty_usage,
@@ -105,9 +106,15 @@ def inspect_study_resource_pdf(
     resource_id: str,
     resource_type: str,
     explicit_year: Optional[int] = None,
+    ai_pages: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Reuse existing pyq_parser for PDF extraction + chapter/metadata detection without inventing data."""
+    """Reuse existing pyq_parser for PDF extraction + chapter/metadata detection without inventing data.
+
+    `ai_pages` are page texts the AI read from a scanned PDF or one with formulas; they replace the text layer.
+    """
     extracted = extract_pdf_pages_pypdf(raw_bytes, filename)
+    if ai_pages:
+        extracted.update(status="extracted", error=None, pages=ai_pages)
     if extracted.get("status") in ("encrypted", "error"):
         raise ValueError(str(extracted.get("error") or f"Unable to process PDF '{filename}'."))
     pages = extracted.get("pages") or []
@@ -308,7 +315,7 @@ async def generate_mock_exam_with_ai(
         allowed_resource_map[res.id] = res
         sample_qs = (res.extracted_questions or [])[:8]
         q_lines = "\n".join(
-            f"- (p.{q.get('pageNumber', '?')}, {q.get('marks', '?')}m) {q.get('originalText', '')[:220]}"
+            f"- (p.{q.get('pageNumber', '?')}, {q.get('marks', '?')}m) {q.get('originalText', '')[:500]}"
             for q in sample_qs
         )
         chapters = ", ".join((res.extracted_chapters or [])[:10])
@@ -356,7 +363,7 @@ async def generate_mock_exam_with_ai(
         f"Focus Topics: {', '.join(req.focusTopics) if req.focusTopics else 'Balanced across available syllabus/chapters'}\n"
         f"Include PYQ-style framing: {req.includePyqInspired}\n\n"
         f"<STUDY_RESOURCES>\n{_sanitize_untrusted_delimiters(''.join(resource_context_blocks)) or 'No PDFs attached; base questions on subject & focus topics cleanly.'}\n</STUDY_RESOURCES>\n\n"
-        "Respond ONLY with raw JSON matching this exact structure:\n"
+        + FORMULA_RULE + "Respond ONLY with raw JSON matching this exact structure:\n"
         "{\n"
         '  "title": "Descriptive mock exam title",\n'
         '  "markingSchemeNote": "Brief note on how marks and sections were structured",\n'

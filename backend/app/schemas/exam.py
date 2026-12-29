@@ -77,6 +77,19 @@ class FormulaCreate(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class ReadFormula(BaseModel):
+    """A formula the AI read from a photo or PDF. `formula` is LaTeX without $ signs."""
+
+    name: str = ""
+    formula: str
+    explanation: str = ""
+    variables: List[FormulaVariable] = Field(default_factory=list)
+
+
+class FormulaReadResponse(BaseModel):
+    formulas: List[ReadFormula] = Field(default_factory=list)
+
+
 class FormulaResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 

@@ -303,7 +303,7 @@ def _detect_question_type(text: str, marks: Optional[int], has_sub: bool) -> str
 
 def _normalise_question_text(raw: str) -> str:
     txt = re.sub(r"\s+", " ", raw).strip()
-    txt = re.sub(r"^(?:Q(?:uestion)?\s*\.?\s*\d{1,2}\s*(?:\([a-z0-9]+\))?|\d{1,2}[.)]\s*)", "", txt, flags=re.IGNORECASE).strip()
+    txt = re.sub(r"^(?:Q(?:uestion)?\s*\.?\s*\d{1,2}\s*(?:\([a-z0-9]+\))?[.):]?|\d{1,2}[.)]\s*)", "", txt, flags=re.IGNORECASE).strip()
     return txt
 
 

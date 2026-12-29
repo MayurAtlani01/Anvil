@@ -70,12 +70,14 @@ from app.services.file_storage import (
     get_file_storage,
     validate_pdf_payload,
 )
+from app.services.formula_reader import MAX_AI_PAGES, has_formulas, read_pages_with_ai
 from app.services.idempotency_service import (
     begin_idempotent_operation,
     complete_idempotent_operation,
     fail_idempotent_operation,
 )
 from app.services.job_service import create_background_job, execute_background_job, push_job_to_redis_queue
+from app.services.pyq_parser import extract_pdf_pages_pypdf
 from app.services.rate_limiter import extract_client_ip, rate_limit
 from app.services.upload_service import UploadTicket, create_ticket, read_upload
 
@@ -427,6 +429,28 @@ def create_direct_upload(
     return create_ticket(auth.workspace_id, purpose)
 
 
+async def _read_resource_pages(
+    raw_bytes: bytes, filename: str, resource_type: str, auth: StudioAuthContext, db: Session
+) -> List[dict]:
+    """Page texts read by the AI, for a short PDF that is scanned or has formulas. [] keeps the PDF's own text."""
+    extracted = extract_pdf_pages_pypdf(raw_bytes, filename)
+    if extracted["pageCount"] > MAX_AI_PAGES or not (
+        extracted["status"] == "scanned"
+        or (extracted["status"] == "extracted" and has_formulas(raw_bytes, extracted["pages"]))
+    ):
+        return []
+    try:
+        return await read_pages_with_ai(
+            raw_bytes,
+            db,
+            as_questions=resource_type in ("pyq", "question_bank"),
+            user_id=auth.user_id,
+            workspace_id=auth.workspace_id,
+        )
+    except HTTPException:
+        return []  # The day's AI quota is used up; the PDF itself is still kept.
+
+
 @router.post(
     "/resources/upload",
     response_model=StudioResourceResponse,
@@ -488,6 +512,7 @@ async def upload_study_resource(
             resource_id=res_id,
             resource_type=clean_type,
             explicit_year=exam_year,
+            ai_pages=await _read_resource_pages(raw_bytes, safe_name, clean_type, auth, db),
         )
     except ValueError as exc:
         _discard_upload(db, direct_key)

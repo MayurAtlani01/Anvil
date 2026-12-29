@@ -11,6 +11,7 @@ import type {
   PyqPatternSyllabusSubjectInput,
   PyqSimilarityGroup,
 } from '@/studio/types/studio';
+import { MathText } from '../components/MathText';
 
 interface UploadedPyqDoc {
   id: string;
@@ -292,7 +293,7 @@ export const PyqExplorerPage: React.FC = () => {
                 <p className="font-bold">
                   {grp.conceptLabel} <span className="text-[#FF6B5A]">{grp.questionIds.length}×</span>
                 </p>
-                <p className="text-sm text-[#A7A7A7]">{grp.rationale}</p>
+                <p className="text-sm text-[#A7A7A7]"><MathText text={grp.rationale} /></p>
               </li>
             ))}
           </ul>
@@ -312,7 +313,7 @@ export const PyqExplorerPage: React.FC = () => {
           <ul className="divide-y divide-[#2A2A2A]">
             {filteredQuestions.map((q) => (
               <li key={q.id} className="py-3">
-                <p className="leading-relaxed">{q.originalText}</p>
+                <p className="leading-relaxed"><MathText text={q.originalText} /></p>
                 <p className="text-sm text-[#A7A7A7] mt-1">
                   {[q.examYear, q.marks && `${q.marks} marks`, `${q.sourceFilename}, page ${q.pageNumber}`].filter(Boolean).join(' · ')}
                   {q.needsReview && <span className="text-amber-300"> · may be misread</span>}

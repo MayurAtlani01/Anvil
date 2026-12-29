@@ -16,6 +16,7 @@ from app.schemas.exam import (
     QuestionCreate,
     QuestionResponse,
     FormulaCreate,
+    FormulaReadResponse,
     FormulaResponse,
     RevisionNoteCreate,
     RevisionNoteResponse,
@@ -35,20 +36,17 @@ from app.services.idempotency_service import (
     complete_idempotent_operation,
     fail_idempotent_operation,
 )
+from app.services.formula_reader import MAX_AI_PAGES, has_formulas, read_pages_with_ai
 from app.services.pyq_parser import (
     MAX_PDF_BYTES,
     extract_pdf_pages_pypdf,
     has_real_question,
-    pages_from_scanned_questions,
     parse_questions_from_pages,
 )
 from app.services.rate_limiter import extract_client_ip, rate_limit
 from app.services.upload_service import read_transient_upload
 
 logger = logging.getLogger("anvil.exam")
-
-# The AI looks at every page of a scanned paper, and real papers are short.
-MAX_SCANNED_PAGES = 12
 
 router = APIRouter(prefix="/api/exam", tags=["Exam Mode"])
 
@@ -586,36 +584,72 @@ async def generate_exam_quiz(
 # 7. PYQ PATTERN EXPLORER (TRANSIENT PDF + AI)
 # ==========================================
 
-async def _read_scanned_pages(raw_bytes: bytes, db: Session, user_id: Optional[str], client_ip: str) -> List[dict]:
-    """Page texts the AI read from a scanned paper, or [] when it could not."""
-    if (ai_service.provider or "gemini").lower() != "gemini" or not (ai_service.api_key or "").strip():
-        return []
+FORMULA_FILE_TYPES = (
+    (b"%PDF-", "application/pdf"),
+    (b"\x89PNG\r\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+)
+
+
+def _formula_file_type(raw_bytes: bytes) -> Optional[str]:
+    """The type from the file's own first bytes; its name and declared type are not trusted."""
+    if raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return next((mime for magic, mime in FORMULA_FILE_TYPES if raw_bytes.startswith(magic)), None)
+
+
+@router.post("/formulas/read", response_model=FormulaReadResponse, dependencies=[Depends(rate_limit("ai"))])
+async def read_formulas_from_file(
+    request: Request,
+    file: Optional[UploadFile] = File(None),
+    upload_key: Optional[str] = Form(None, max_length=200),
+    upload_name: Optional[str] = Form(None, max_length=300),
+    user_id: Optional[str] = Depends(get_optional_studio_user_id),
+    db: Session = Depends(get_db),
+):
+    """Read the formulas in a photo or a short PDF as LaTeX. Never keeps the file."""
+    raw_bytes = await read_transient_upload(file, upload_key, user_id)
+    if len(raw_bytes) > MAX_PDF_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="This file is too big.")
+    mime_type = _formula_file_type(raw_bytes)
+    if not mime_type:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Use a PNG, JPG, WebP or PDF file.")
+    if mime_type == "application/pdf":
+        try:
+            page_count = extract_pdf_pages_pypdf(raw_bytes, upload_name or "file.pdf")["pageCount"]
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        if page_count > MAX_AI_PAGES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"This PDF has {page_count} pages. Use one with up to {MAX_AI_PAGES}.",
+            )
+
     ledger = reserve_ai_quota(
         db=db,
         operation_type="ocr",
         provider=ai_service.provider,
         model=ai_service.model,
         user_id=user_id,
-        client_ip_hash=client_ip,
+        client_ip_hash=hash_client_ip(extract_client_ip(request)),
         request_id=request_id_ctx.get("-"),
     )
     started = datetime.now(timezone.utc)
-    items, usage = [], {}
+    done, usage = False, {}
     try:
-        items, usage = await ai_service.read_scanned_paper(raw_bytes)
-    except HTTPException as exc:
-        logger.warning("Scanned paper could not be read: %s", exc.detail)
+        result, usage = await ai_service.read_formulas(raw_bytes, mime_type)
+        done = True
+        return result
     finally:
         reconcile_ai_quota(
             db,
             ledger.id,
-            success=bool(items),
+            success=done,
             processing_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
             total_tokens=usage.get("total_tokens"),
         )
-    return pages_from_scanned_questions(items)
 
 
 @router.post("/pyq-patterns/extract-pdf", response_model=PyqPaperExtractResponse, dependencies=[Depends(rate_limit("upload"))])
@@ -674,15 +708,29 @@ async def extract_pyq_pdf(
         else []
     )
 
-    if extracted["status"] in ("extracted", "scanned") and not has_real_question(questions):
+    readable = has_real_question(questions)
+    if extracted["status"] in ("extracted", "scanned") and (
+        not readable or has_formulas(raw_bytes, extracted["pages"])
+    ):
         pages = []
-        if extracted["pageCount"] <= MAX_SCANNED_PAGES:
-            pages = await _read_scanned_pages(raw_bytes, db, user_id, hash_client_ip(extract_client_ip(request)))
-        questions = parse_questions_from_pages(pages, source_doc_id=doc_id, filename=filename, exam_year=effective_year)
-        if questions:
+        if extracted["pageCount"] <= MAX_AI_PAGES:
+            try:
+                pages = await read_pages_with_ai(
+                    raw_bytes, db, user_id=user_id, client_ip=hash_client_ip(extract_client_ip(request))
+                )
+            except HTTPException:
+                if not readable:
+                    raise
+        ai_questions = parse_questions_from_pages(
+            pages, source_doc_id=doc_id, filename=filename, exam_year=effective_year
+        )
+        if has_real_question(ai_questions):
+            questions = ai_questions
             extracted.update(status="extracted", error=None, pages=pages)
-        elif extracted["status"] == "extracted":
-            extracted.update(status="scanned", error=f"No questions could be read from '{filename}'.")
+        elif not readable:
+            questions = []
+            if extracted["status"] == "extracted":
+                extracted.update(status="scanned", error=f"No questions could be read from '{filename}'.")
 
     return PyqPaperExtractResponse(
         filename=filename,
