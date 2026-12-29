@@ -51,7 +51,6 @@ import { Modal } from './Modal';
 import { Progress } from './Progress';
 import { AuthModal } from './AuthModal';
 import { storage } from '@/services/storage/storage';
-import { openAnvilAuthPortal } from '@/services/authPortal';
 import { APIConfig } from '@/services/api/aiService';
 import { notesService, examService, interviewService, bookmarksService, flashcardsService } from '@/services';
 import { Note, Question, Formula, RevisionNote, Bookmark, Flashcard, InterviewSession, ResumeAnalysis, Mode, DifficultyLevel } from '@/types';
@@ -275,6 +274,11 @@ export const SidePanelShell: React.FC = () => {
   useEffect(() => {
     loadModeData(mode);
   }, [mode]);
+
+  // Signing in or out changes whose data is shown
+  useEffect(() => {
+    loadModeData(mode);
+  }, [user?.id]);
 
   // Real-time Chrome storage sync across components/background/content scripts
   useEffect(() => {
@@ -674,16 +678,8 @@ export const SidePanelShell: React.FC = () => {
             {/* Account / Profile Button */}
             <button
               type="button"
-              onClick={async () => {
-                const res = await openAnvilAuthPortal('/login');
-                if (!res.ok) {
-                  addToast({
-                    type: 'error',
-                    message: res.error || 'Could not open ANVIL ID login page.',
-                  });
-                }
-              }}
-              title="Sign In with ANVIL ID"
+              onClick={() => setShowAuthModal(true)}
+              title={isAuthenticated ? `Signed in as ${user?.anvilId ?? user?.email ?? 'ANVIL ID'}` : 'Sign In with ANVIL ID'}
               className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer border ${
                 isDark
                   ? 'border-[#292C30] bg-[#17191C] text-[#F5F5F4] hover:border-[#FF6845]'
@@ -691,7 +687,9 @@ export const SidePanelShell: React.FC = () => {
               }`}
             >
               <User className="w-3 h-3" />
-              <span className="max-w-[75px] truncate">Sign In</span>
+              <span className="max-w-[75px] truncate">
+                {isAuthenticated ? user?.fullName || user?.anvilId || 'Account' : 'Sign In'}
+              </span>
             </button>
 
             <button
@@ -2383,7 +2381,7 @@ export const SidePanelShell: React.FC = () => {
                 type="password"
                 value={apiConfig.apiKey || ''}
                 onChange={(e) => setApiConfig({ ...apiConfig, apiKey: e.target.value })}
-                placeholder="Bearer token or API key"
+                placeholder="AI provider API key"
                 className={`w-full p-2 rounded-md font-mono text-xs focus:outline-none border ${
                   isDark
                     ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'
@@ -2717,10 +2715,9 @@ export const SidePanelShell: React.FC = () => {
         onClose={() => setShowAuthModal(false)}
         accentColor={accentColor}
         onSuccess={() => {
-          loadModeData(mode);
           addToast({
             type: 'success',
-            message: 'Signed in! Flashcards and notes will sync to your account.',
+            message: 'Signed in with your ANVIL ID.',
           });
         }}
       />

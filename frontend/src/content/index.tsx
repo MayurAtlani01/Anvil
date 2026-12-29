@@ -13,6 +13,7 @@ import { onRuntimeMessage } from '@/messaging/helpers';
 import { annotationsService } from '@/services';
 import { getAccentStyles, getAccentSurface } from '@/utils/color';
 import contentStyles from './content.css?inline';
+import { pageUrl } from '@/config/pageUrl';
 
 const SHADOW_HOST_ID = 'anvil-learning-shadow-root';
 
@@ -172,7 +173,7 @@ function ContentApp() {
 
     const restoreHighlights = async () => {
       try {
-        const highlights = await annotationsService.list(window.location.href);
+        const highlights = await annotationsService.list(pageUrl());
         highlights.forEach((h) => applyVisualHighlight(h.text, h.color));
       } catch (err) {
         console.debug('[Anvil Content] Error restoring highlights:', err);
@@ -242,7 +243,7 @@ function ContentApp() {
         sendResponse({
           title: document.title || window.location.hostname,
           text: bodyText.substring(0, 5000),
-          url: window.location.href,
+          url: pageUrl(),
           wordCount,
         });
       } else if (message.type === 'SET_ACTIVE_MODE') {
@@ -505,7 +506,7 @@ function ContentApp() {
     const range = customRange || readingTarget?.range;
     applyVisualHighlight(text, 'yellow', range);
     await annotationsService.create({
-      url: window.location.href,
+      url: pageUrl(),
       text,
       color: 'yellow',
     });

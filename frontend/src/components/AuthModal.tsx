@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, Lock, Mail, User as UserIcon, Loader2, Check, AlertCircle, Sparkles } from 'lucide-react';
+import React from 'react';
+import { X, Loader2, AlertCircle, Sparkles } from 'lucide-react';
 import { useAuthStore } from '@/store/useAuthStore';
 
 interface AuthModalProps {
@@ -15,47 +15,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onSuccess,
   accentColor = '#FF6845',
 }) => {
-  const { user, isAuthenticated, login, register, logout, isLoading, error, clearError } = useAuthStore();
-  const [tab, setTab] = useState<'signin' | 'signup'>('signin');
-  const [showSwitchForm, setShowSwitchForm] = useState(false);
-  const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const { user, isAuthenticated, signIn, logout, isLoading, error, clearError } = useAuthStore();
 
   if (!isOpen) return null;
 
-  const handleLogout = async () => {
-    await logout();
-    setShowSwitchForm(false);
+  const handleClose = () => {
+    clearError();
     onClose();
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    clearError();
-    setSuccessMsg(null);
+  const handleLogout = async () => {
+    await logout();
+    handleClose();
+  };
 
-    if (tab === 'signup') {
-      if (!fullName.trim() || !email.trim() || !password.trim()) return;
-      const ok = await register(fullName, email, password);
-      if (ok) {
-        setSuccessMsg('Account created successfully!');
-        setTimeout(() => {
-          onSuccess?.();
-          onClose();
-        }, 600);
-      }
-    } else {
-      if (!email.trim() || !password.trim()) return;
-      const ok = await login(email, password);
-      if (ok) {
-        setSuccessMsg('Signed in successfully!');
-        setTimeout(() => {
-          onSuccess?.();
-          onClose();
-        }, 600);
-      }
+  // Credentials are only ever entered on the ANVIL website.
+  const handleSignIn = async (route: '/login' | '/register') => {
+    if (await signIn(route)) {
+      onSuccess?.();
+      handleClose();
     }
   };
 
@@ -73,7 +51,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         padding: 16,
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleClose();
       }}
     >
       <div
@@ -93,7 +71,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {/* Close Button */}
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleClose}
           style={{
             position: 'absolute',
             top: 16,
@@ -110,8 +88,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <X style={{ width: 16, height: 16 }} />
         </button>
 
-        {/* If authenticated and not switching accounts, show profile card */}
-        {isAuthenticated && user && !showSwitchForm ? (
+        {/* If authenticated, show profile card */}
+        {isAuthenticated && user ? (
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
               <div
@@ -129,11 +107,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   fontSize: 18,
                 }}
               >
-                {(user.full_name || user.email || 'A').charAt(0).toUpperCase()}
+                {(user.fullName || user.email || 'A').charAt(0).toUpperCase()}
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: 'var(--anvil-text, #F5F5F5)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {user.full_name || 'Anvil Scholar'}
+                  {user.fullName || 'Anvil Scholar'}
                 </h2>
                 <p style={{ fontSize: 12, color: 'var(--anvil-text-muted, #A7A7A7)', margin: '2px 0 0 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {user.email}
@@ -155,22 +133,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ color: '#888' }}>Account Status</span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#34D399', fontWeight: 600 }}>
-                  <span style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: '#34D399' }} />
-                  Active Profile
-                </span>
+                <span style={{ color: '#888' }}>ANVIL ID</span>
+                <span style={{ color: accentColor, fontWeight: 600, fontFamily: 'monospace' }}>{user.anvilId}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ color: '#888' }}>Sync Target</span>
-                <span style={{ color: 'var(--anvil-text, #F5F5F5)', fontWeight: 500 }}>Personal Flashcards & Notes</span>
+                <span style={{ color: '#888' }}>Email</span>
+                <span style={{ color: 'var(--anvil-text, #F5F5F5)', fontWeight: 500 }}>{user.emailVerified ? 'Verified' : 'Not verified'}</span>
               </div>
             </div>
 
             <div style={{ display: 'flex', gap: 8 }}>
               <button
                 type="button"
-                onClick={() => setShowSwitchForm(true)}
+                disabled={isLoading}
+                onClick={() => handleSignIn('/login')}
                 style={{
                   flex: 1,
                   padding: '9px 14px',
@@ -183,7 +159,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   cursor: 'pointer',
                 }}
               >
-                Switch Account
+                Reconnect
               </button>
               <button
                 type="button"
@@ -225,73 +201,69 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
               <div>
                 <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: 'var(--anvil-text, #F5F5F5)' }}>
-                  Anvil Account
+                  ANVIL ID
                 </h2>
                 <p style={{ fontSize: 11, color: 'var(--anvil-text-muted, #A7A7A7)', margin: 0 }}>
-                  Save flashcards, notes & progress across pages
+                  One ANVIL ID for the website and this extension
                 </p>
               </div>
             </div>
 
-            {/* Tab Switcher: Sign In vs Create Account */}
-            <div
-              style={{
-                display: 'flex',
-                background: 'var(--anvil-card-bg-subtle, #1D1D1D)',
-                border: '1px solid var(--anvil-border-subtle, #242424)',
-                borderRadius: 10,
-                padding: 3,
-                margin: '16px 0 18px 0',
-                gap: 4,
-              }}
-            >
+            <p style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--anvil-text-muted, #A7A7A7)', margin: '16px 0' }}>
+              You will sign in on the ANVIL website, then return here automatically.
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <button
                 type="button"
-                onClick={() => {
-                  setTab('signin');
-                  clearError();
+                disabled={isLoading}
+                onClick={() => handleSignIn('/login')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  padding: '9px 16px',
+                  borderRadius: 9,
+                  background: accentColor,
+                  color: '#FFFFFF',
+                  border: 'none',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
                 }}
-            style={{
-              flex: 1,
-              padding: '6px 12px',
-              borderRadius: 7,
-              border: 'none',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-              background: tab === 'signin' ? accentColor : 'transparent',
-              color: tab === 'signin' ? '#FFFFFF' : 'var(--anvil-text-muted, #A7A7A7)',
-              transition: 'all 120ms ease',
-            }}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('signup');
-              clearError();
-            }}
-            style={{
-              flex: 1,
-              padding: '6px 12px',
-              borderRadius: 7,
-              border: 'none',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-              background: tab === 'signup' ? accentColor : 'transparent',
-              color: tab === 'signup' ? '#FFFFFF' : 'var(--anvil-text-muted, #A7A7A7)',
-              transition: 'all 120ms ease',
-            }}
-          >
-            Create Account
-          </button>
-        </div>
+              >
+                {isLoading && <Loader2 className="animate-spin" style={{ width: 15, height: 15 }} />}
+                {isLoading ? 'Waiting for sign-in...' : 'Sign In'}
+              </button>
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => handleSignIn('/register')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  padding: '9px 16px',
+                  borderRadius: 9,
+                  background: 'transparent',
+                  color: 'var(--anvil-text, #F5F5F5)',
+                  border: '1px solid var(--anvil-border, #333)',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Create ANVIL ID
+              </button>
+            </div>
+        </>
+        )}
 
-        {/* Error Alert */}
         {error && (
           <div
+            role="alert"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -302,158 +274,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               border: '1px solid rgba(255, 107, 107, 0.3)',
               color: '#FF6B6B',
               fontSize: 11.5,
-              marginBottom: 14,
+              marginTop: 14,
             }}
           >
             <AlertCircle style={{ width: 14, height: 14, flexShrink: 0 }} />
             <span>{error}</span>
           </div>
-        )}
-
-        {/* Success Alert */}
-        {successMsg && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '8px 12px',
-              borderRadius: 8,
-              background: 'rgba(53, 214, 162, 0.12)',
-              border: '1px solid rgba(53, 214, 162, 0.3)',
-              color: '#35D6A2',
-              fontSize: 11.5,
-              marginBottom: 14,
-            }}
-          >
-            <Check style={{ width: 14, height: 14, flexShrink: 0 }} />
-            <span>{successMsg}</span>
-          </div>
-        )}
-
-        {/* Form */}
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {tab === 'signup' && (
-            <div>
-              <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--anvil-text-muted, #A7A7A7)', marginBottom: 4 }}>
-                Full Name
-              </label>
-              <div style={{ position: 'relative' }}>
-                <UserIcon style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', width: 14, height: 14, color: 'var(--anvil-text-subtle, #737373)' }} />
-                <input
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="e.g. Mayur Atlani"
-                  style={{
-                    width: '100%',
-                    boxSizing: 'border-box',
-                    padding: '8px 12px 8px 32px',
-                    borderRadius: 8,
-                    background: 'var(--anvil-card-bg-subtle, #1D1D1D)',
-                    border: '1px solid var(--anvil-border, #2A2A2A)',
-                    color: 'var(--anvil-text, #F5F5F5)',
-                    fontSize: 12,
-                    outline: 'none',
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
-          <div>
-            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--anvil-text-muted, #A7A7A7)', marginBottom: 4 }}>
-              Username or Email
-            </label>
-            <div style={{ position: 'relative' }}>
-              <Mail style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', width: 14, height: 14, color: 'var(--anvil-text-subtle, #737373)' }} />
-              <input
-                type="text"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="e.g. scholar123 or user@study.com"
-                style={{
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  padding: '8px 12px 8px 32px',
-                  borderRadius: 8,
-                  background: 'var(--anvil-card-bg-subtle, #1D1D1D)',
-                  border: '1px solid var(--anvil-border, #2A2A2A)',
-                  color: 'var(--anvil-text, #F5F5F5)',
-                  fontSize: 12,
-                  outline: 'none',
-                }}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--anvil-text-muted, #A7A7A7)', marginBottom: 4 }}>
-              Password
-            </label>
-            <div style={{ position: 'relative' }}>
-              <Lock style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', width: 14, height: 14, color: 'var(--anvil-text-subtle, #737373)' }} />
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                style={{
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  padding: '8px 12px 8px 32px',
-                  borderRadius: 8,
-                  background: 'var(--anvil-card-bg-subtle, #1D1D1D)',
-                  border: '1px solid var(--anvil-border, #2A2A2A)',
-                  color: 'var(--anvil-text, #F5F5F5)',
-                  fontSize: 12,
-                  outline: 'none',
-                }}
-              />
-            </div>
-          </div>
-
-          <div style={{ fontSize: 10.5, color: 'var(--anvil-text-subtle, #737373)', lineHeight: 1.35, marginTop: 2 }}>
-            Instant account creation • No email verification required
-          </div>
-
-          <button
-            type="submit"
-            disabled={isLoading || Boolean(successMsg)}
-            style={{
-              marginTop: 6,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-              padding: '9px 16px',
-              borderRadius: 9,
-              background: accentColor,
-              color: '#FFFFFF',
-              border: 'none',
-              fontSize: 12.5,
-              fontWeight: 700,
-              cursor: 'pointer',
-              transition: 'all 150ms ease',
-              boxShadow: 'none',
-            }}
-          >
-            {isLoading ? (
-              <>
-                <Loader2 className="animate-spin" style={{ width: 15, height: 15 }} />
-                <span>Processing...</span>
-              </>
-            ) : tab === 'signup' ? (
-              'Create Account'
-            ) : (
-              'Sign In'
-            )}
-          </button>
-        </form>
-        </>
         )}
       </div>
     </div>

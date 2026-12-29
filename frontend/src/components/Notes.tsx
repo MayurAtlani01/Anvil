@@ -8,6 +8,7 @@ import { formatDate, truncate } from '@/utils/cn';
 import { EmptyState } from './EmptyState';
 import { Modal } from './Modal';
 import { cn } from '@/utils/cn';
+import { pageUrl } from '@/config/pageUrl';
 
 interface NotesProps {
   currentUrl?: string;
@@ -34,7 +35,7 @@ export const Notes: React.FC<NotesProps> = ({ currentUrl, className }) => {
     if (!noteContent.trim()) return;
 
     await createNote({
-      url: currentUrl || window.location.href,
+      url: pageUrl(currentUrl || undefined),
       pageTitle: document.title || 'Page Notes',
       content: noteContent.trim(),
       tags: noteTags

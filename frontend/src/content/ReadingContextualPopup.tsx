@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { aiService, flashcardsService } from '@/services';
 import { DictionaryEntry, TranslationResult } from '@/types';
+import { pageUrl } from '@/config/pageUrl';
 
 export const POPULAR_LANGUAGES = [
   { code: 'es', name: 'Spanish' },
@@ -200,7 +201,7 @@ export const ReadingContextualPopup: React.FC<ReadingContextualPopupProps> = ({
         back: cleanSnippet,
         sourceMode: 'reading',
         contentType: 'article',
-        sourceUrl: window.location.href,
+        sourceUrl: pageUrl(),
         difficulty: 'medium',
       });
 

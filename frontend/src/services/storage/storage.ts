@@ -17,6 +17,18 @@ function isStorageAvailable(): boolean {
   }
 }
 
+/**
+ * In a content script, window.localStorage belongs to the web page the user is visiting.
+ * Writing user data there would expose it to that site, so only extension pages may use it.
+ */
+function getLocalStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' && !/^https?:$/.test(window.location.protocol) ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 export const storage = {
   async get<T>(key: string, defaultValue: T): Promise<T> {
     if (isStorageAvailable()) {
@@ -46,11 +58,9 @@ export const storage = {
 
     // Web / local fallback
     try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        const item = window.localStorage.getItem(`anvil_${key}`);
-        if (item !== null) {
-          return JSON.parse(item) as T;
-        }
+      const item = getLocalStorage()?.getItem(`anvil_${key}`);
+      if (item != null) {
+        return JSON.parse(item) as T;
       }
     } catch {
       // ignore
@@ -89,9 +99,7 @@ export const storage = {
 
     // Web / local fallback
     try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(`anvil_${key}`, JSON.stringify(value));
-      }
+      getLocalStorage()?.setItem(`anvil_${key}`, JSON.stringify(value));
     } catch {
       // ignore
     }
@@ -113,9 +121,7 @@ export const storage = {
     }
 
     try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.removeItem(`anvil_${key}`);
-      }
+      getLocalStorage()?.removeItem(`anvil_${key}`);
     } catch {
       // ignore
     }
