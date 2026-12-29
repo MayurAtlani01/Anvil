@@ -5,10 +5,17 @@
  */
 import { authorizeExtension } from './authService';
 
-/** Query string to keep while moving between auth pages, so the extension's request survives. */
-export function extensionQuery(): string {
+/** Where to go after signing in. Only pages of this site are accepted, never an outside address. */
+export function afterLoginPath(): string {
+  const next = new URLSearchParams(window.location.search).get('next') || '';
+  return /^\/studio(\?|$)/.test(next) ? next : '/account';
+}
+
+/** Query string to keep while moving between auth pages, so the extension's or the Studio's request survives. */
+export function authQuery(): string {
   const { search } = window.location;
-  return new URLSearchParams(search).get('source') === 'extension' ? search : '';
+  const fromExtension = new URLSearchParams(search).get('source') === 'extension';
+  return fromExtension || afterLoginPath() !== '/account' ? search : '';
 }
 
 /** If this page was opened by the extension, send the user back to it. Returns false otherwise. */

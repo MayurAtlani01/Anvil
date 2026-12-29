@@ -262,8 +262,8 @@ def test_password_reset_ends_sessions_and_spends_all_links(client, outbox, make_
 
 def test_health_reports_engine_and_schema(client):
     body = client.get("/health/ready").json()
-    assert body["status"] == "ready" and body["schema"] == "up_to_date"
-    assert body["engine"] == ("postgresql" if IS_POSTGRES else "sqlite")
+    assert body["status"] == "ready" and body["checks"]["schema"] == "up_to_date"
+    assert body["checks"]["engine"] == ("postgresql" if IS_POSTGRES else "sqlite")
 
 
 def test_health_is_not_ready_when_migrations_are_missing(client, monkeypatch):

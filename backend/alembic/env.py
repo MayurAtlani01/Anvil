@@ -15,8 +15,8 @@ target_metadata = Base.metadata
 
 
 def get_migration_url() -> str:
-    # Tests pass their own URL; otherwise prefer the non-pooled one.
-    override = config.attributes.get("database_url")
+    # A caller (tests, local setup) may name the database; otherwise prefer the non-pooled URL.
+    override = config.attributes.get("database_url") or config.get_main_option("sqlalchemy.url")
     return normalize_database_url(override or settings.DIRECT_DATABASE_URL.strip() or settings.DATABASE_URL)
 
 

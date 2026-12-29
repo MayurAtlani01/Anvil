@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Play, FileText, CheckCircle2, Upload, Sparkles, Trophy, ArrowLeft, Mic, AlertCircle, Plus } from 'lucide-react';
 import { useInterviewStore } from '@/store/useInterviewStore';
+import { interviewService } from '@/services';
 import { useToastStore } from '@/store/useToastStore';
 import { QuestionCard } from '@/components/QuestionCard';
 import { DifficultySelector } from '@/components/DifficultySelector';
@@ -83,14 +84,19 @@ export const InterviewView: React.FC = () => {
 
     setIsUploadingResume(true);
     try {
-      await analyzeResume(file.name, '');
+      await interviewService.uploadResumeFile(file);
+      await loadInitialData();
       setIsUploadingResume(false);
       addToast({
         type: 'success',
-        message: `Uploaded ${file.name}.`,
+        message: `Analyzed ${file.name}.`,
       });
-    } catch {
+    } catch (err: any) {
       setIsUploadingResume(false);
+      addToast({
+        type: 'error',
+        message: err?.message || 'Unable to analyze resume.',
+      });
     }
   };
 

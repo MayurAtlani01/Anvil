@@ -11,7 +11,7 @@ import {
   registerUser,
   getOAuthUrl,
 } from '../services/authService';
-import { extensionQuery, returnToExtension } from '../services/extensionBridge';
+import { afterLoginPath, authQuery, returnToExtension } from '../services/extensionBridge';
 
 interface RegisterPageProps {
   onNavigate: (path: string) => void;
@@ -39,7 +39,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
     ? { lead: 'Nice to meet you,', word: `${firstName}.` }
     : { lead: 'Who’s', word: 'THIS?' };
 
-  const sourceSuffix = extensionQuery();
+  const sourceSuffix = authQuery();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -69,7 +69,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
       // Leave the new ID on screen long enough to be read.
       await new Promise((resolve) => setTimeout(resolve, 1800));
       if (await returnToExtension()) return;
-      onNavigate('/account');
+      onNavigate(afterLoginPath());
     } catch (err: any) {
       setNotice(err?.message || 'Registration failed. Please try again.');
       setMood('bad');

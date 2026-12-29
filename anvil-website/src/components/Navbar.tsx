@@ -5,9 +5,10 @@ interface NavbarProps {
   onGetAnvil: () => void;
   onOpenSearch: () => void;
   onLogin?: () => void;
+  onOpenStudio: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch, onLogin }) => {
+export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch, onLogin, onOpenStudio }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -75,6 +76,9 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch, onLogi
           >
             How it works
           </a>
+          <button type="button" onClick={onOpenStudio} className="hover:text-[#F5F5F5] transition-colors cursor-pointer">
+            Exam Studio
+          </button>
         </nav>
 
         {/* Right Actions Desktop: Search & Get Anvil */}
@@ -190,6 +194,13 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch, onLogi
             >
               How it works
             </a>
+            <button
+              type="button"
+              onClick={onOpenStudio}
+              className="hover:text-[#F5F5F5] hover:bg-[#1E1E1E] rounded-lg px-3.5 py-3 min-h-[44px] flex items-center transition-colors cursor-pointer"
+            >
+              Exam Studio
+            </button>
           </nav>
 
           <div className="pt-2 flex flex-col gap-2.5 border-t border-[#222222]">

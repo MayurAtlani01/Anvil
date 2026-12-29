@@ -14,6 +14,7 @@ import {
 import { aiService, flashcardsService } from '@/services';
 import { DictionaryEntry, TranslationResult } from '@/types';
 import { pageUrl } from '@/config/pageUrl';
+import { createLatestRequestGuard } from '@/utils/sprint4Helpers';
 
 export const POPULAR_LANGUAGES = [
   { code: 'es', name: 'Spanish' },
@@ -83,6 +84,16 @@ export const ReadingContextualPopup: React.FC<ReadingContextualPopupProps> = ({
   const [flashcardError, setFlashcardError] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const requestGuardRef = useRef(createLatestRequestGuard());
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      requestGuardRef.current.nextToken();
+    };
+  }, []);
 
   // Calculate position: cleanly place below the selection, or if near bottom of viewport, place above
   // Guaranteed clearance: NEVER comes in between the selection and the user
@@ -129,6 +140,7 @@ export const ReadingContextualPopup: React.FC<ReadingContextualPopupProps> = ({
 
   // 2. MEANING ACTION
   const handleMeaningClick = async () => {
+    const token = requestGuardRef.current.nextToken();
     setView('meaning');
     setIsLoadingMeaning(true);
     setMeaningError(null);
@@ -142,6 +154,7 @@ export const ReadingContextualPopup: React.FC<ReadingContextualPopupProps> = ({
     try {
       if (words.length === 1 && cleanWord.length < 40) {
         const entry = await aiService.defineWord(cleanWord);
+        if (!isMountedRef.current || !requestGuardRef.current.isLatest(token)) return;
         if (entry && entry.definition) {
           setDictionaryEntry(entry);
           setIsLoadingMeaning(false);
@@ -149,27 +162,35 @@ export const ReadingContextualPopup: React.FC<ReadingContextualPopupProps> = ({
         }
       }
 
-      // If not in dictionary or multi-word phrase, use AI explanation
       const exp = await aiService.explain(cleanText);
+      if (!isMountedRef.current || !requestGuardRef.current.isLatest(token)) return;
       setExplanationText(exp.explanation || exp.simplified);
     } catch (err: any) {
+      if (!isMountedRef.current || !requestGuardRef.current.isLatest(token)) return;
       setMeaningError(err.message || 'Could not look up meaning. Please ensure backend AI is running.');
     } finally {
-      setIsLoadingMeaning(false);
+      if (isMountedRef.current && requestGuardRef.current.isLatest(token)) {
+        setIsLoadingMeaning(false);
+      }
     }
   };
 
   // 3. TRANSLATE ACTION
   const fetchTranslation = async (lang: string) => {
+    const token = requestGuardRef.current.nextToken();
     setIsLoadingTranslate(true);
     setTranslateError(null);
     try {
       const res = await aiService.translate(targetText, lang);
+      if (!isMountedRef.current || !requestGuardRef.current.isLatest(token)) return;
       setTranslationResult(res);
     } catch (err: any) {
+      if (!isMountedRef.current || !requestGuardRef.current.isLatest(token)) return;
       setTranslateError(err.message || 'Translation service not configured.');
     } finally {
-      setIsLoadingTranslate(false);
+      if (isMountedRef.current && requestGuardRef.current.isLatest(token)) {
+        setIsLoadingTranslate(false);
+      }
     }
   };
 

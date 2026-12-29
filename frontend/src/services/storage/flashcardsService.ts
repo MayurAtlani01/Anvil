@@ -2,8 +2,10 @@ import { CreateFlashcardInput, FlashcardFilter, FlashcardService } from '../api/
 import { Flashcard } from '@/types';
 import { storage } from './storage';
 import { apiFetch } from '../api/apiClient';
+import { mergeServerAndLocalFlashcards, selectDueFlashcardsForDeck } from '@/utils/sprint4Helpers';
 
 const FLASHCARDS_STORAGE_KEY = 'anvil_flashcards_data';
+const FLASHCARDS_UNSYNCED_KEY = 'anvil_flashcards_unsynced_ids';
 
 export class StorageFlashcardsService implements FlashcardService {
   private async getStored(): Promise<Flashcard[]> {
@@ -24,27 +26,26 @@ export class StorageFlashcardsService implements FlashcardService {
 
     const queryStr = params.toString() ? `?${params.toString()}` : '';
     const apiData = await apiFetch<Flashcard[]>(`/api/flashcards${queryStr}`);
-    
-    // Always load local cache as well to merge
+
     const localCards = await this.getStored();
-    const cardMap = new Map<string, Flashcard>();
+    const unsyncedIds = new Set(await storage.get<string[]>(FLASHCARDS_UNSYNCED_KEY, []));
 
-    // Put local cards first
-    for (const c of localCards) {
-      if (c && c.id) cardMap.set(c.id, c);
-    }
-
-    // Overlay backend API data if available
+    let cards: Flashcard[];
     if (apiData && Array.isArray(apiData)) {
-      for (const c of apiData) {
-        if (c && c.id) cardMap.set(c.id, c);
+      // Unfiltered server response is authoritative: do not resurrect deleted server records
+      if (!filter?.deckId && !filter?.sourceMode && !filter?.dueOnly) {
+        cards = mergeServerAndLocalFlashcards(apiData, localCards, unsyncedIds);
+        this.save(cards).catch(() => {});
+      } else {
+        const byId = new Map(localCards.map((c) => [c.id, c]));
+        for (const c of apiData) {
+          if (c?.id) byId.set(c.id, c);
+        }
+        cards = Array.from(byId.values());
       }
-      // Keep local cache synced with any new backend cards
-      const allCards = Array.from(cardMap.values());
-      this.save(allCards).catch(() => {});
+    } else {
+      cards = localCards;
     }
-
-    let cards = Array.from(cardMap.values());
 
     if (filter?.deckId) {
       cards = cards.filter((c) => c.deckId === filter.deckId);
@@ -91,6 +92,10 @@ export class StorageFlashcardsService implements FlashcardService {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
+      const unsynced = await storage.get<string[]>(FLASHCARDS_UNSYNCED_KEY, []);
+      if (!unsynced.includes(card.id)) {
+        await storage.set(FLASHCARDS_UNSYNCED_KEY, [card.id, ...unsynced]);
+      }
     }
 
     // Always persist to local storage cache so all views instantly reflect the new card
@@ -125,12 +130,15 @@ export class StorageFlashcardsService implements FlashcardService {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
+    const cards = await this.getStored();
+    const index = cards.findIndex((c) => c.id === id);
     if (apiData !== null) {
+      if (index >= 0) cards[index] = apiData;
+      else cards.unshift(apiData);
+      await this.save(cards);
       return apiData;
     }
 
-    const cards = await this.getStored();
-    const index = cards.findIndex((c) => c.id === id);
     if (index === -1) {
       throw new Error(`Flashcard ${id} not found`);
     }
@@ -150,6 +158,13 @@ export class StorageFlashcardsService implements FlashcardService {
     const cards = await this.getStored();
     const filtered = cards.filter((c) => c.id !== id);
     await this.save(filtered);
+    const unsynced = await storage.get<string[]>(FLASHCARDS_UNSYNCED_KEY, []);
+    if (unsynced.includes(id)) {
+      await storage.set(
+        FLASHCARDS_UNSYNCED_KEY,
+        unsynced.filter((uid) => uid !== id)
+      );
+    }
 
     // Update storage signal key to trigger chrome.storage.onChanged across surfaces
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
@@ -169,12 +184,11 @@ export class StorageFlashcardsService implements FlashcardService {
     const query = deckId ? `?deckId=${encodeURIComponent(deckId)}` : '';
     const apiData = await apiFetch<Flashcard[]>(`/api/flashcards/review-queue${query}`);
     if (apiData !== null) {
-      return apiData;
+      return selectDueFlashcardsForDeck(apiData, deckId);
     }
 
     const cards = await this.list({ deckId });
-    const now = new Date().toISOString();
-    return cards.filter((c) => c.nextReviewDate <= now);
+    return selectDueFlashcardsForDeck(cards, deckId);
   }
 
   /**
@@ -185,12 +199,15 @@ export class StorageFlashcardsService implements FlashcardService {
       method: 'POST',
       body: JSON.stringify({ rating }),
     });
+    const cards = await this.getStored();
+    const index = cards.findIndex((c) => c.id === id);
     if (apiData !== null) {
+      if (index >= 0) cards[index] = apiData;
+      else cards.unshift(apiData);
+      await this.save(cards);
       return apiData;
     }
 
-    const cards = await this.getStored();
-    const index = cards.findIndex((c) => c.id === id);
     if (index === -1) {
       throw new Error(`Flashcard ${id} not found`);
     }

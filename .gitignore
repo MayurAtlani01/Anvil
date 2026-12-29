@@ -52,3 +52,10 @@ Thumbs.db
 
 # Development email output (contains one-time links)
 .dev-outbox/
+
+# Local SQLite databases
+backend/*.db
+backend/**/*.db
+
+# Runtime generated storage
+backend/storage/

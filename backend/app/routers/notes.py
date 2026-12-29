@@ -2,6 +2,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.core.url_utils import matches_page
 from app.db.database import get_db
 from app.db.models import Note, User
 from app.dependencies.auth import get_current_user
@@ -19,9 +20,11 @@ def list_notes(
     """List notes, optionally filtered by page URL."""
     query = db.query(Note).filter(Note.user_id == current_user.id)
 
-    if url and url.strip():
-        clean_url = url.split("#")[0].split("?")[0].strip()
-        query = query.filter(Note.url.contains(clean_url))
+    if url is not None:
+        try:
+            query = query.filter(matches_page(Note.url, url))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     notes = query.order_by(Note.created_at.desc()).all()
     return notes

@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { SurfaceType } from '@/types';
 import { useModeStore } from '@/store/useModeStore';
 import { useReadingStore } from '@/store/useReadingStore';
+import { useExamStore } from '@/store/useExamStore';
 import { useToastStore } from '@/store/useToastStore';
 import { onRuntimeMessage } from '@/messaging/helpers';
 import { SidePanelShell } from '@/components/SidePanelShell';
@@ -45,6 +46,28 @@ export const App: React.FC<AppProps> = ({ surface }) => {
     const unsubscribe = onRuntimeMessage((message) => {
       if (message.type === 'TOOLBAR_ACTION') {
         const { action, selection } = message;
+
+        // Exam-scoped toolbar actions route strictly to Exam Mode without touching Reading state
+        if (
+          action === 'exam_add_formula' ||
+          action === 'exam_save_question' ||
+          action === 'exam_quiz' ||
+          action === 'exam_revision_note' ||
+          action === 'exam_add_syllabus' ||
+          action === 'exam_study_pomodoro'
+        ) {
+          useExamStore.getState().receiveToolbarCapture({
+            id: message.captureId || `cap_${Date.now()}`,
+            action,
+            text: selection.text,
+            url: selection.url,
+            title: selection.title,
+            createdAt: new Date().toISOString(),
+          });
+          setMode('exam', action);
+          return;
+        }
+
         setPageContext(selection.title, selection.url, selection.text);
 
         if (action === 'explain') {
@@ -66,8 +89,14 @@ export const App: React.FC<AppProps> = ({ surface }) => {
     });
 
     const handleStorageChange = (changes: { [key: string]: chrome.storage.StorageChange }) => {
-      if (changes.anvil_mode?.newValue) {
-        setMode(changes.anvil_mode.newValue as any);
+      if (changes.anvil_active_mode?.newValue?.mode) {
+        const nextActive = changes.anvil_active_mode.newValue as { mode: any; subView?: string };
+        setMode(nextActive.mode, nextActive.subView);
+      } else if (changes.anvil_mode?.newValue) {
+        const nextMode = changes.anvil_mode.newValue as any;
+        if (useModeStore.getState().mode !== nextMode) {
+          setMode(nextMode);
+        }
       }
       if (changes.anvil_accent_color?.newValue) {
         useThemeStore.getState().setAccentColor(changes.anvil_accent_color.newValue, false);

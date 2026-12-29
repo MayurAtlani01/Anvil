@@ -118,3 +118,9 @@ def verify_pkce_s256(code_verifier: str, code_challenge: str) -> bool:
     digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
     computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
     return hmac.compare_digest(computed, code_challenge)
+
+
+def hash_client_ip(ip_addr: Optional[str]) -> str:
+    """Keyed hash, so usage limits can tell callers apart without storing their address."""
+    raw = (ip_addr or "unknown").strip()
+    return hashlib.sha256(f"{raw}:{settings.SECRET_KEY}".encode("utf-8")).hexdigest()[:24]

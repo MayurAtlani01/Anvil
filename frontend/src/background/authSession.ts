@@ -20,9 +20,20 @@ export type ApiResult =
   | { success: true; data: unknown }
   | { success: false; reason: ApiFailure; status?: number; error: string };
 
+/** A file from an extension page. Messages are JSON, so its bytes travel as base64. */
+export interface ApiUpload {
+  name: string;
+  type: string;
+  base64: string;
+  /** Other form fields sent with the file. */
+  fields?: Record<string, string>;
+}
+
 export interface ApiRequest {
   method?: string;
   body?: string;
+  /** Sent as multipart/form-data under the field `file`, instead of `body`. */
+  upload?: ApiUpload;
 }
 
 export interface SignInResult {
@@ -53,12 +64,21 @@ const CLIENT_ID = 'anvil-chrome-extension';
 /** Refresh slightly early so a token does not expire in flight. */
 const EXPIRY_MARGIN_MS = 30_000;
 
-const AI_ROUTES = /^\/api\/(summarize|explain|translate|flashcards\/generate|interview\/evaluate)$/;
+const AI_ROUTES =
+  /^\/api\/(summarize|explain|translate|flashcards\/generate|interview\/evaluate|exam\/(revision-notes|quiz)\/generate|exam\/pyq-patterns\/(analyze|extract-pdf))$/;
 const LIBRARY_ROUTES = /^\/api\/(exam\/(?!revision-notes|bookmarks|[^/]+\/my$)|interview\/(questions|rounds|categories)$)/;
 
 /** Routes that work without an account. Everything else needs a session. */
 export function isPublicRoute(pathname: string, method: string): boolean {
   return AI_ROUTES.test(pathname) || (method === 'GET' && LIBRARY_ROUTES.test(pathname));
+}
+
+function toFormData(upload: ApiUpload): FormData {
+  const bytes = Uint8Array.from(atob(upload.base64), (char) => char.charCodeAt(0));
+  const form = new FormData();
+  form.append('file', new Blob([bytes], { type: upload.type }), upload.name);
+  for (const [name, value] of Object.entries(upload.fields ?? {})) form.append(name, value);
+  return form;
 }
 
 /** Thrown when the backend definitively ends the session, as opposed to being unreachable. */
@@ -158,10 +178,11 @@ export function createAuthSession(deps: AuthSessionDeps) {
       const send = (token?: string) =>
         deps.fetch(url.href, {
           method,
-          body: options.body,
+          body: options.upload ? toFormData(options.upload) : options.body,
           credentials: 'omit',
           headers: {
-            'Content-Type': 'application/json',
+            // For a form, fetch sets the content type itself, including the boundary.
+            ...(options.upload ? {} : { 'Content-Type': 'application/json' }),
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             // The optional AI provider key is not an identity and is never used as a Bearer token.
             ...(config.apiKey && AI_ROUTES.test(url.pathname) ? { 'X-API-Key': config.apiKey } : {}),

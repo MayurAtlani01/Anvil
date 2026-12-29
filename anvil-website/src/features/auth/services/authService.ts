@@ -95,11 +95,14 @@ async function send(path: string, options: RequestInit): Promise<Response> {
   if (import.meta.env.PROD && !API_BASE) {
     throw new ApiError('ANVIL ID is not available on this site yet.', 0);
   }
+  const headers = new Headers(options.headers);
+  // For a form, fetch sets the content type itself, including the boundary.
+  if (!(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
   try {
     return await fetch(`${API_BASE}${path}`, {
       ...options,
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
     });
   } catch {
     throw new ApiError('Could not reach the ANVIL server. Please try again.', 0);
@@ -126,16 +129,28 @@ function refreshSession(): Promise<boolean> {
   return refreshing;
 }
 
-async function apiRequest<T>(path: string, options: RequestInit = {}, needsSession = false): Promise<T> {
-  let res = await send(path, options);
-  if (res.status === 401 && needsSession && (await refreshSession())) {
-    res = await send(path, options);
+/** Call the API with the ANVIL ID session, renewing it once if it has expired. */
+export async function sessionFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  const res = await send(path, options);
+  return res.status === 401 && (await refreshSession()) ? send(path, options) : res;
+}
+
+function errorDetail(data: any, status: number): string {
+  if (typeof data?.detail === 'string') return data.detail;
+  if (Array.isArray(data?.detail)) {
+    const messages = data.detail.map((e: { msg?: string }) => e.msg).filter(Boolean);
+    if (messages.length) return messages.join('; ');
   }
+  return `Request failed (${status})`;
+}
+
+export async function apiRequest<T>(path: string, options: RequestInit = {}, needsSession = false): Promise<T> {
+  const res = await (needsSession ? sessionFetch : send)(path, options);
   if (res.status === 204) return null as T;
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const detail = typeof data?.detail === 'string' ? data.detail : `Request failed (${res.status})`;
+    const detail = errorDetail(data, res.status);
     throw new ApiError(needsSession && res.status === 401 ? 'Please log in to continue.' : detail, res.status);
   }
   return data as T;

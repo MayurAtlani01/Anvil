@@ -39,8 +39,8 @@ export function registerAuthMessages(): void {
     };
 
     if (message?.type === 'FORWARD_API_REQUEST') {
-      const { method, body } = message.options || {};
-      return reply(session.request(String(message.path), { method, body }));
+      const { method, body, upload } = message.options || {};
+      return reply(session.request(String(message.path), { method, body, upload }));
     }
     if (message?.type === 'AUTH_GET_STATE') return reply(getAuthState());
 

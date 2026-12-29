@@ -3,7 +3,7 @@ import { ArrowRight, Mail } from 'lucide-react';
 import { ForgeAuthLayout, ForgeButton, ForgeNotice, Mood } from '../components/ForgeAuthLayout';
 import { AuthInput } from '../components/AuthInput';
 import { forgotPassword, validateEmail } from '../services/authService';
-import { extensionQuery } from '../services/extensionBridge';
+import { authQuery } from '../services/extensionBridge';
 
 interface ForgotPasswordPageProps {
   onNavigate: (path: string) => void;
@@ -20,7 +20,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({ onNaviga
   const [error, setError] = useState<string | undefined>();
   const [mood, setMood] = useState<Mood>('idle');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const loginPath = `/login${extensionQuery()}`;
+  const loginPath = `/login${authQuery()}`;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

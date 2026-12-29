@@ -24,7 +24,6 @@ import {
   ExternalLink,
   BookMarked,
   Bookmark as BookmarkIcon,
-  User,
   Clock,
   CheckCircle2,
   Play,
@@ -41,19 +40,48 @@ import {
   Sun,
   Palette,
   Trash2,
+  Sigma,
+  ScrollText,
+  Timer,
+  Layers,
+  User,
 } from 'lucide-react';
 import logoImg from '@/assets/logo.png';
-import { useModeStore } from '@/store/useModeStore';
+import {
+  ExamSectionId,
+  InterviewSectionId,
+  resolveExamSection,
+  resolveInterviewSection,
+  useModeStore,
+} from '@/store/useModeStore';
+import { useExamStore } from '@/store/useExamStore';
+import { useAuthStore } from '@/store/useAuthStore';
+import { AuthModal } from './AuthModal';
 import { useToastStore } from '@/store/useToastStore';
 import { useThemeStore, PRESET_ACCENT_COLORS, ThemeMode } from '@/store/useThemeStore';
-import { useAuthStore } from '@/store/useAuthStore';
+import { SideSectionNav, SideSectionNavItem } from './SideSectionNav';
 import { Modal } from './Modal';
 import { Progress } from './Progress';
-import { AuthModal } from './AuthModal';
+import { Notes } from './Notes';
+import { FlashcardReview } from './FlashcardReview';
+import { ReadingView } from '@/modes/reading/ReadingView';
+import { useReadingStore } from '@/store/useReadingStore';
+import { useNotesStore } from '@/store/useNotesStore';
+import { useBookmarksStore } from '@/store/useBookmarksStore';
+import { useFlashcardsStore } from '@/store/useFlashcardsStore';
 import { storage } from '@/services/storage/storage';
 import { APIConfig } from '@/services/api/aiService';
-import { notesService, examService, interviewService, bookmarksService, flashcardsService } from '@/services';
-import { Note, Question, Formula, RevisionNote, Bookmark, Flashcard, InterviewSession, ResumeAnalysis, Mode, DifficultyLevel } from '@/types';
+import { notesService, interviewService, bookmarksService, flashcardsService } from '@/services';
+import { Note, Question, Bookmark, Flashcard, InterviewSession, ResumeAnalysis, Mode, DifficultyLevel } from '@/types';
+import { ExamView } from '@/modes/exam/ExamView';
+import { canonicalizeRoundId, formatScoreLabel } from '@/utils/interviewHelpers';
+import { computeReconnectDelayMs } from '@/utils/mv3Lifecycle';
+import { savedPageUrl } from '@/utils/urlSafety';
+import {
+  ReadingSectionId,
+  resolveReadingSection,
+  resolveReadingToolbarActionTarget,
+} from '@/utils/readingNav';
 
 function getContrastTextColor(hex: string): string {
   try {
@@ -69,9 +97,22 @@ function getContrastTextColor(hex: string): string {
 }
 
 export const SidePanelShell: React.FC = () => {
-  const { mode, setMode } = useModeStore();
+  const { mode, subView, examSection, interviewSection, setMode, setSubView } = useModeStore();
+  const {
+    syllabusSubjects,
+    allFormulas,
+    allPyqs,
+    questionBank,
+    allRevisionNotes,
+    quizzes,
+    pomodoroState,
+  } = useExamStore();
   const { addToast } = useToastStore();
   const { theme, accentColor, setTheme, setAccentColor, hydrate: hydrateTheme } = useThemeStore();
+
+  // Auth & Profile state
+  const { user, isAuthenticated, hydrate: hydrateAuth } = useAuthStore();
+  const [showAuthModal, setShowAuthModal] = useState(false);
 
   const isDark = theme === 'dark';
   const contrastText = getContrastTextColor(accentColor);
@@ -104,10 +145,6 @@ export const SidePanelShell: React.FC = () => {
   const [isPinned, setIsPinned] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
 
-  // Auth & Profile state
-  const { user, isAuthenticated, hydrate: hydrateAuth } = useAuthStore();
-  const [showAuthModal, setShowAuthModal] = useState(false);
-
   // Profile state
   const [userName, setUserName] = useState('Anvil Scholar');
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -120,12 +157,6 @@ export const SidePanelShell: React.FC = () => {
   const [showAddNotesModal, setShowAddNotesModal] = useState(false);
 
   // Mode-Specific Repositories Data
-  const [examData, setExamData] = useState<{
-    pyqs: Question[];
-    formulas: Formula[];
-    revisionNotes: RevisionNote[];
-  }>({ pyqs: [], formulas: [], revisionNotes: [] });
-
   const [readingData, setReadingData] = useState<{
     notes: Note[];
     bookmarks: Bookmark[];
@@ -138,8 +169,13 @@ export const SidePanelShell: React.FC = () => {
     resume: ResumeAnalysis | null;
   }>({ sessions: [], questions: [], resume: null });
 
-  // Interactive Interview Mode State
-  const [interviewSubTab, setInterviewSubTab] = useState<'questions' | 'mock' | 'resume' | 'history'>('questions');
+  // Interactive Interview Mode State (routed directly via primary side navigation)
+  const activeExamSection: ExamSectionId =
+    mode === 'exam' ? resolveExamSection(subView) : examSection;
+  const activeInterviewSection: InterviewSectionId =
+    mode === 'interview' ? resolveInterviewSection(subView) : interviewSection;
+  const setInterviewSubTab = (tab: InterviewSectionId) => setSubView(tab);
+
   const [selectedInterviewCategory, setSelectedInterviewCategory] = useState<'all' | 'dsa' | 'system_design' | 'technical' | 'hr'>('all');
   const [selectedInterviewDifficulty, setSelectedInterviewDifficulty] = useState<DifficultyLevel | 'all'>('all');
   const [expandedQuestionId, setExpandedQuestionId] = useState<string | null>(null);
@@ -151,12 +187,6 @@ export const SidePanelShell: React.FC = () => {
   const [mockAnswerInput, setMockAnswerInput] = useState('');
   const [isEvaluatingMock, setIsEvaluatingMock] = useState(false);
   const [selectedMockTrackId, setSelectedMockTrackId] = useState('round-dsa');
-
-  // Interactive Exam Mode State
-  const [examSubTab, setExamSubTab] = useState<'all' | 'pyqs' | 'formulas' | 'revision'>('all');
-  const [selectedExamSubject, setSelectedExamSubject] = useState<string>('all');
-  const [expandedPyqId, setExpandedPyqId] = useState<string | null>(null);
-  const [copiedFormulaId, setCopiedFormulaId] = useState<string | null>(null);
 
   // Interactive Reading Mode State
   const [readingSubTab, setReadingSubTab] = useState<'all' | 'notes' | 'bookmarks' | 'flashcards'>('all');
@@ -179,21 +209,17 @@ export const SidePanelShell: React.FC = () => {
   // Mode-Specific Data Loader
   const loadModeData = async (targetMode: Mode = mode) => {
     try {
-      if (targetMode === 'exam') {
-        const [pyqs, formulas, revisionNotes] = await Promise.all([
-          examService.getPYQs(),
-          examService.getFormulas(),
-          examService.getRevisionNotes(),
-        ]);
-        setExamData({ pyqs, formulas, revisionNotes });
-      } else if (targetMode === 'reading') {
-        const [notes, bookmarks, flashcards] = await Promise.all([
-          notesService.list(),
-          bookmarksService.list(),
-          flashcardsService.list({ sourceMode: 'reading' }),
-        ]);
-        setReadingData({ notes, bookmarks, flashcards });
-      } else if (targetMode === 'interview') {
+    if (targetMode === 'reading') {
+      const [notes, bookmarks, flashcards] = await Promise.all([
+        notesService.list(),
+        bookmarksService.list(),
+        flashcardsService.list({ sourceMode: 'reading' }),
+      ]);
+      setReadingData({ notes, bookmarks, flashcards });
+      useNotesStore.getState().loadNotes().catch(() => {});
+      useBookmarksStore.getState().loadBookmarks().catch(() => {});
+      useFlashcardsStore.getState().loadFlashcards().catch(() => {});
+    } else if (targetMode === 'interview') {
         const [sessions, questions, resume] = await Promise.all([
           interviewService.getSessionHistory(),
           interviewService.getQuestionsForRound(),
@@ -211,24 +237,102 @@ export const SidePanelShell: React.FC = () => {
     hydrateTheme();
     hydrateAuth();
 
-    // Establish liveness port connection to background
+    // Establish durable liveness port connection to background with bounded reconnect backoff
     let port: chrome.runtime.Port | null = null;
-    if (typeof chrome !== 'undefined' && chrome.runtime?.connect) {
+    let reconnectTimer: number | null = null;
+    let reconnectAttempt = 0;
+    let isDisposed = false;
+
+    const setOpenStorageFlags = (open: boolean) => {
+      if (typeof chrome !== 'undefined' && chrome.storage?.session?.set) {
+        chrome.storage.session.set({ anvil_sidepanel_open: open }).catch(() => {});
+      }
+      if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+        chrome.storage.local.set({ anvil_sidepanel_open: open }).catch(() => {});
+      }
+    };
+
+    const connectSidePanelPort = () => {
+      if (isDisposed || typeof chrome === 'undefined' || !chrome.runtime?.connect) {
+        return;
+      }
       try {
         port = chrome.runtime.connect({ name: 'anvil_sidepanel_port' });
+        reconnectAttempt = 0;
+        setOpenStorageFlags(true);
+        port.onDisconnect.addListener(() => {
+          port = null;
+          if (isDisposed) return;
+          const delay = computeReconnectDelayMs(reconnectAttempt++);
+          reconnectTimer = window.setTimeout(connectSidePanelPort, delay);
+        });
       } catch (err) {
         console.debug('[SidePanelShell] port connect error:', err);
       }
+    };
+
+    connectSidePanelPort();
+    setOpenStorageFlags(true);
+
+    const applyReadingToolbarAction = (message: any) => {
+      const targetSec = resolveReadingToolbarActionTarget(message?.action || '');
+      setMode('reading', targetSec);
+      const readingStore = useReadingStore.getState();
+      if (message?.selection?.text) {
+        readingStore.setPageContext(
+          message.selection.title || '',
+          message.selection.url || '',
+          message.selection.text
+        );
+      }
+      if (message?.action === 'explain' && message?.selection?.text) {
+        readingStore.explainSelection(message.selection.text).catch(() => {});
+      } else if (message?.action === 'summarize') {
+        if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
+          chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            const tabId = tabs[0]?.id;
+            if (!tabId) return;
+            chrome.tabs.sendMessage(tabId, { type: 'EXTRACT_PAGE_CONTENT' }, (resp) => {
+              if (resp?.text) {
+                useReadingStore.getState().setPageContext(resp.title || '', resp.url || '', resp.text);
+                useReadingStore.getState().generateSummary().catch(() => {});
+              }
+            });
+          });
+        }
+      } else if (targetSec === 'review') {
+        useFlashcardsStore.getState().startReview().catch(() => {});
+      }
+      loadModeData('reading');
+    };
+
+    // Consume pending Reading toolbar handoff or popup Settings handoff if opened while closed
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.get) {
+      chrome.storage.session.get(['anvil_pending_reading_toolbar', 'anvil_open_settings']).then((res) => {
+        if (res?.anvil_pending_reading_toolbar) {
+          applyReadingToolbarAction(res.anvil_pending_reading_toolbar);
+          chrome.storage.session.remove(['anvil_pending_reading_toolbar']).catch(() => {});
+        }
+        if (res?.anvil_open_settings) {
+          setShowSettingsModal(true);
+          chrome.storage.session.remove(['anvil_open_settings']).catch(() => {});
+        }
+      }).catch(() => {});
     }
 
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      chrome.storage.local.set({ anvil_sidepanel_open: true });
-    }
-
-    // Listen for CLOSE_SIDE_PANEL and data refresh messages
+    // Listen for CLOSE_SIDE_PANEL, OPEN_SETTINGS, navigation, and Reading toolbar/flashcard events
     const handleRuntimeMessage = (message: any) => {
       if (message?.type === 'CLOSE_SIDE_PANEL') {
         window.close();
+      } else if (message?.type === 'OPEN_SETTINGS') {
+        setShowSettingsModal(true);
+      } else if (message?.type === 'NAVIGATE_MODE' && message.mode) {
+        setMode(message.mode, message.subView);
+      } else if (
+        message?.type === 'TOOLBAR_ACTION' &&
+        !String(message?.action || '').startsWith('exam_')
+      ) {
+        applyReadingToolbarAction(message);
       } else if (message?.type === 'FLASHCARD_SAVED' || message?.type === 'FLASHCARD_DELETED') {
         loadModeData('reading');
       }
@@ -238,9 +342,7 @@ export const SidePanelShell: React.FC = () => {
     }
 
     const handleUnload = () => {
-      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-        chrome.storage.local.set({ anvil_sidepanel_open: false });
-      }
+      setOpenStorageFlags(false);
     };
     window.addEventListener('beforeunload', handleUnload);
 
@@ -256,9 +358,17 @@ export const SidePanelShell: React.FC = () => {
       if (focus !== undefined) setReadingFocus(focus);
     });
 
+    storage.get<boolean>('anvil_sidepanel_pinned', false).then((pinned) => {
+      if (typeof pinned === 'boolean') setIsPinned(pinned);
+    });
+
     loadModeData(mode);
 
     return () => {
+      isDisposed = true;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+      }
       if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
         chrome.runtime.onMessage.removeListener(handleRuntimeMessage);
       }
@@ -270,9 +380,11 @@ export const SidePanelShell: React.FC = () => {
     };
   }, []);
 
-  // Reactivity: Reload data immediately on mode change
+  // Reactivity: Reload Reading/Interview data immediately on mode change
   useEffect(() => {
-    loadModeData(mode);
+    if (mode !== 'exam') {
+      loadModeData(mode);
+    }
   }, [mode]);
 
   // Signing in or out changes whose data is shown
@@ -284,7 +396,10 @@ export const SidePanelShell: React.FC = () => {
   useEffect(() => {
     const handleStorageChange = (changes: { [key: string]: chrome.storage.StorageChange }) => {
       const changedKeys = Object.keys(changes);
-      if (changes.anvil_mode?.newValue && changes.anvil_mode.newValue !== mode) {
+      if (changes.anvil_active_mode?.newValue?.mode) {
+        const nextActive = changes.anvil_active_mode.newValue as { mode: Mode; subView?: string };
+        setMode(nextActive.mode, nextActive.subView);
+      } else if (changes.anvil_mode?.newValue && changes.anvil_mode.newValue !== mode) {
         setMode(changes.anvil_mode.newValue as Mode);
       }
       if (changes.anvil_theme?.newValue && changes.anvil_theme.newValue !== theme) {
@@ -295,7 +410,6 @@ export const SidePanelShell: React.FC = () => {
       }
       if (
         changedKeys.some((k) =>
-          k.startsWith('anvil_exam_') ||
           k.startsWith('anvil_notes_') ||
           k.startsWith('anvil_bookmarks_') ||
           k.startsWith('anvil_flashcards_') ||
@@ -316,19 +430,7 @@ export const SidePanelShell: React.FC = () => {
     }
   }, [mode, theme, accentColor, setMode, setTheme, setAccentColor]);
 
-  // Compute total stored items for active mode
-  const totalModeItemsCount = useMemo(() => {
-    if (mode === 'exam') {
-      return examData.pyqs.length + examData.formulas.length + examData.revisionNotes.length;
-    }
-    if (mode === 'reading') {
-      return readingData.flashcards.length;
-    }
-    if (mode === 'interview') {
-      return interviewData.sessions.length + interviewData.questions.length + (interviewData.resume ? 1 : 0);
-    }
-    return 0;
-  }, [mode, examData, readingData, interviewData]);
+  // Flashcard Deletion Handler
 
   // Keyboard shortcut: Ctrl + K focuses search field
   useEffect(() => {
@@ -432,9 +534,13 @@ export const SidePanelShell: React.FC = () => {
       setActiveMockSession(null);
       setInterviewSubTab('history');
       loadModeData('interview');
+      const scoreLabel = formatScoreLabel(completed.overallFeedback?.totalScore);
       addToast({
         type: 'success',
-        message: `Round Completed! Readiness Score: ${completed.overallFeedback?.totalScore}%`,
+        message:
+          scoreLabel === 'Unavailable'
+            ? 'Round Completed and saved locally.'
+            : `Round Completed! Readiness Score: ${scoreLabel}`,
       });
     } catch {
       addToast({
@@ -444,16 +550,7 @@ export const SidePanelShell: React.FC = () => {
     }
   };
 
-  // Formula utilities
-  const handleCopyFormula = (formula: Formula) => {
-    navigator.clipboard.writeText(formula.formula);
-    setCopiedFormulaId(formula.id);
-    setTimeout(() => setCopiedFormulaId(null), 2000);
-    addToast({
-      type: 'success',
-      message: `Copied ${formula.name} formula to clipboard!`,
-    });
-  };
+  // Formula utilities removed from SidePanelShell (owned by ExamView)
 
 
 
@@ -518,15 +615,6 @@ export const SidePanelShell: React.FC = () => {
           content: newNoteSummary.trim() || newNoteTitle.trim(),
           tags: [newNoteSubject, newNoteTopic].filter(Boolean),
         });
-      } else if (mode === 'exam') {
-        await examService.addRevisionNote({
-          id: `rev-${Date.now()}`,
-          title: newNoteTitle.trim(),
-          subject: newNoteSubject.trim() || 'General',
-          topic: newNoteTopic.trim() || 'Core',
-          summary: newNoteSummary.trim(),
-          keyPoints: newNotePoints.split('\n').filter((p) => p.trim().length > 0),
-        });
       } else if (mode === 'interview') {
         await interviewService.addQuestion({
           id: `q-user-${Date.now()}`,
@@ -558,15 +646,141 @@ export const SidePanelShell: React.FC = () => {
     }
   };
 
-  const handleSaveFeed = () => {
+  const handleSaveFeed = async () => {
     if (!remoteFeedUrl.trim()) return;
-    setShowAddNotesModal(false);
-    setRemoteFeedUrl('');
-    addToast({
-      type: 'success',
-      message: 'Feed connected.',
-    });
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = savedPageUrl(remoteFeedUrl);
+    } catch (err) {
+      addToast({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Enter a valid http:// or https:// URL.',
+      });
+      return;
+    }
+
+    setIsSavingNote(true);
+    try {
+      await notesService.create({
+        url: normalizedUrl,
+        pageTitle: `Feed: ${new URL(normalizedUrl).hostname}`,
+        content: `Connected feed URL: ${normalizedUrl}`,
+        tags: ['feed'],
+      });
+      setShowAddNotesModal(false);
+      setRemoteFeedUrl('');
+      await loadModeData(mode);
+      addToast({
+        type: 'success',
+        message: 'Feed link saved to Notes.',
+      });
+    } catch {
+      addToast({
+        type: 'error',
+        message: 'Failed to save feed link.',
+      });
+    } finally {
+      setIsSavingNote(false);
+    }
   };
+
+  const examNavItems: SideSectionNavItem<ExamSectionId>[] = [
+    { id: 'syllabus', label: 'Syllabus Tracker', shortLabel: 'Syllabus', icon: BookMarked, badge: syllabusSubjects.length },
+    { id: 'formulas', label: 'Formula Repository', shortLabel: 'Formulas', icon: Sigma, badge: allFormulas.length },
+    {
+      id: 'timer',
+      label: 'Pomodoro Timer',
+      shortLabel: 'Timer',
+      icon: Timer,
+      activeDot: pomodoroState.status === 'running',
+    },
+    {
+      id: 'pyqs',
+      label: 'Question Bank & PYQs',
+      shortLabel: 'Q-Bank',
+      icon: FileText,
+      badge: questionBank.length + allPyqs.length,
+    },
+    { id: 'patterns', label: 'PYQ Pattern Explorer', shortLabel: 'Patterns', icon: Layers },
+    { id: 'revision', label: 'Revision Notes', shortLabel: 'Notes', icon: ScrollText, badge: allRevisionNotes.length },
+    { id: 'quizzes', label: 'Practice Quizzes', shortLabel: 'Quizzes', icon: Sparkles, badge: quizzes.length },
+  ];
+
+  const activeReadingSection: ReadingSectionId =
+    mode === 'reading' ? resolveReadingSection(subView) : 'summary';
+
+  const readingNavItems: SideSectionNavItem<ReadingSectionId>[] = [
+    { id: 'summary', label: 'Page Summary & Explain', shortLabel: 'Summary', icon: BookOpen },
+    {
+      id: 'notes',
+      label: 'Reading Notes',
+      shortLabel: 'Notes',
+      icon: ScrollText,
+      badge: readingData.notes.length,
+    },
+    {
+      id: 'bookmarks',
+      label: 'Bookmarks',
+      shortLabel: 'Saved',
+      icon: BookmarkIcon,
+      badge: readingData.bookmarks.length,
+    },
+    {
+      id: 'flashcards',
+      label: 'Flashcards',
+      shortLabel: 'Cards',
+      icon: Sparkles,
+      badge: readingData.flashcards.length,
+    },
+    { id: 'review', label: 'Spaced Review', shortLabel: 'Review', icon: RotateCcw },
+  ];
+
+  const interviewNavItems: SideSectionNavItem<InterviewSectionId>[] = [
+    {
+      id: 'questions',
+      label: 'Interview Questions',
+      shortLabel: 'Questions',
+      icon: FileText,
+      badge: interviewData.questions.length,
+    },
+    {
+      id: 'mock',
+      label: 'Live Mock',
+      shortLabel: 'Live Mock',
+      icon: Play,
+      activeDot: Boolean(activeMockSession),
+    },
+    { id: 'resume', label: 'Resume ATS', shortLabel: 'Resume', icon: Upload },
+    {
+      id: 'history',
+      label: 'Interview History',
+      shortLabel: 'History',
+      icon: Clock,
+      badge: interviewData.sessions.length,
+    },
+  ];
+
+  const showTopSearchBar =
+    mode === 'reading' ||
+    (mode === 'exam' && activeExamSection !== 'timer') ||
+    (mode === 'interview' &&
+      (activeInterviewSection === 'questions' || activeInterviewSection === 'history'));
+
+  const scopedSearchPlaceholder = (() => {
+    if (mode === 'exam') {
+      if (activeExamSection === 'syllabus') return 'Search syllabus subjects, chapters & topics...';
+      if (activeExamSection === 'formulas') return 'Search formulas, variables & tags...';
+      if (activeExamSection === 'pyqs') return 'Search saved questions & PYQs...';
+      if (activeExamSection === 'patterns') return 'Search extracted PYQs, topics & filenames...';
+      if (activeExamSection === 'revision') return 'Search revision notes...';
+      if (activeExamSection === 'quizzes') return 'Search quizzes & questions...';
+    }
+    if (mode === 'interview') {
+      if (activeInterviewSection === 'questions') return 'Search interview questions...';
+      if (activeInterviewSection === 'history') return 'Search interview sessions...';
+    }
+    return 'Search notes, bookmarks, flashcards...';
+  })();
 
   return (
     <div
@@ -577,7 +791,7 @@ export const SidePanelShell: React.FC = () => {
       {/* ============================================================ */}
       {/* 1. TOP BAR & COMPANION HERO HEADER                           */}
       {/* ============================================================ */}
-      <header className="p-4 pb-0 z-20">
+      <header className={`${mode === 'reading' ? 'p-4 pb-0' : 'px-3 pt-3 pb-0'} z-20`}>
         {/* Top bar row: Title dropdown + Window controls */}
         <div className="flex items-center justify-between">
           {/* Logo, Brand & Dropdown Switcher */}
@@ -673,7 +887,7 @@ export const SidePanelShell: React.FC = () => {
             )}
           </div>
 
-          {/* Top Right Window Controls & Profile */}
+          {/* Account, then window controls (Reading) or the mode switch (Exam/Interview) */}
           <div className="flex items-center gap-1.5 z-30">
             {/* Account / Profile Button */}
             <button
@@ -686,212 +900,226 @@ export const SidePanelShell: React.FC = () => {
                   : 'border-[#E5E7EB] bg-[#FFFFFF] text-[#111827] hover:border-[#FF6845]'
               }`}
             >
-              <User className="w-3 h-3" />
-              <span className="max-w-[75px] truncate">
-                {isAuthenticated ? user?.fullName || user?.anvilId || 'Account' : 'Sign In'}
-              </span>
+              <User className="w-3 h-3" style={isAuthenticated ? { color: accentColor } : undefined} />
+              {/* Exam and Interview need the width for the mode switch */}
+              {mode === 'reading' && (
+                <span className="max-w-[75px] truncate">
+                  {isAuthenticated ? user?.fullName || user?.anvilId || 'Account' : 'Sign In'}
+                </span>
+              )}
             </button>
+          {/* Top Right Window Controls (Reading Mode only; Exam/Interview rely on native Chrome panel controls) */}
+          {mode === 'reading' ? (
+            <div className="flex items-center gap-1.5 z-30">
+              <button
+                type="button"
+                aria-pressed={isPinned}
+                onClick={() => {
+                  const nextPinned = !isPinned;
+                  setIsPinned(nextPinned);
+                  storage.set('anvil_sidepanel_pinned', nextPinned).catch(() => {});
+                  addToast({
+                    type: 'info',
+                    message: nextPinned ? 'Panel preference pinned.' : 'Panel preference unpinned.',
+                  });
+                }}
+                title={isPinned ? 'Unpin preference' : 'Remember pinned preference'}
+                style={isPinned ? { color: accentColor, backgroundColor: `${accentColor}18` } : undefined}
+                className={`p-1.5 rounded-md transition-colors ${
+                  isPinned
+                    ? ''
+                    : isDark
+                    ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
+                    : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
+                }`}
+              >
+                <Pin className="w-3.5 h-3.5 rotate-45" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setIsPinned(!isPinned);
-                addToast({
-                  type: 'info',
-                  message: !isPinned ? 'Side panel pinned.' : 'Side panel unpinned.',
-                });
-              }}
-              title={isPinned ? 'Unpin' : 'Pin side panel'}
-              style={isPinned ? { color: accentColor, backgroundColor: `${accentColor}18` } : undefined}
-              className={`p-1.5 rounded-md transition-colors ${
-                isPinned
-                  ? ''
-                  : isDark
-                  ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
-                  : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
-              }`}
-            >
-              <Pin className="w-3.5 h-3.5 rotate-45" />
-            </button>
+              <button
+                type="button"
+                aria-expanded={!isMinimized}
+                onClick={() => setIsMinimized(!isMinimized)}
+                title={isMinimized ? 'Restore workspace' : 'Minimize workspace'}
+                className={`p-1.5 rounded-md transition-colors ${
+                  isMinimized
+                    ? 'text-amber-400 bg-amber-500/10'
+                    : isDark
+                    ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
+                    : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
+                }`}
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setIsMinimized(!isMinimized)}
-              title="Minimize"
-              className={`p-1.5 rounded-md transition-colors ${
-                isDark
-                  ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
-                  : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
+              <button
+                type="button"
+                onClick={() => window.close()}
+                title="Close side panel"
+                className={`p-1.5 rounded-md transition-colors ${
+                  isDark
+                    ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
+                    : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
+                }`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div
+              className={`flex items-center gap-0.5 p-0.5 rounded-lg border text-[11px] font-medium ${
+                isDark ? 'bg-[#141619] border-[#24272C]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
               }`}
+              role="tablist"
+              aria-label="Study mode quick switch"
             >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => window.close()}
-              title="Close side panel"
-              className={`p-1.5 rounded-md transition-colors ${
-                isDark
-                  ? 'text-[#73767C] hover:text-[#F5F5F4] hover:bg-[#17191C]'
-                  : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]'
-              }`}
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+              {(['reading', 'exam', 'interview'] as const).map((item) => {
+                const active = mode === item;
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleSelectMode(item)}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: `${accentColor}1C`,
+                            color: accentColor,
+                          }
+                        : undefined
+                    }
+                    className={`px-2 py-1 rounded-md capitalize transition-colors cursor-pointer ${
+                      active
+                        ? 'font-semibold'
+                        : isDark
+                        ? 'text-[#8E9299] hover:text-[#F5F5F4]'
+                        : 'text-[#6B7280] hover:text-[#111827]'
+                    }`}
+                  >
+                    {item}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           </div>
         </div>
       </header>
 
       {/* ============================================================ */}
-      {/* 2. THREE-OPTION MODE NAVIGATION SELECTOR                      */}
+      {/* 2. MODE NAVIGATION SELECTOR (Reading Mode only; Exam/Interview use Header + Left Nav) */}
       {/* ============================================================ */}
-      <section className="px-4 mt-2.5 z-10">
-        <div className="grid grid-cols-3 gap-2">
-          {/* 1. Reading */}
-          <button
-            type="button"
-            onClick={() => handleSelectMode('reading')}
-            style={
-              mode === 'reading'
-                ? {
-                    borderColor: accentColor,
-                    color: accentColor,
-                    backgroundColor: `${accentColor}18`,
-                  }
-                : undefined
-            }
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-              mode === 'reading'
-                ? 'border-[1.5px]'
-                : isDark
-                ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
-                : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
-            }`}
-          >
-            <BookOpen
-              className="w-3.5 h-3.5"
-              style={{ color: mode === 'reading' ? accentColor : undefined }}
-            />
-            <span>Reading</span>
-          </button>
-
-          {/* 2. Exam */}
-          <button
-            type="button"
-            onClick={() => handleSelectMode('exam')}
-            style={
-              mode === 'exam'
-                ? {
-                    borderColor: accentColor,
-                    color: accentColor,
-                    backgroundColor: `${accentColor}18`,
-                  }
-                : undefined
-            }
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-              mode === 'exam'
-                ? 'border-[1.5px]'
-                : isDark
-                ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
-                : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
-            }`}
-          >
-            <GraduationCap
-              className="w-3.5 h-3.5"
-              style={{ color: mode === 'exam' ? accentColor : undefined }}
-            />
-            <span>Exam</span>
-          </button>
-
-          {/* 3. Interview */}
-          <button
-            type="button"
-            onClick={() => handleSelectMode('interview')}
-            style={
-              mode === 'interview'
-                ? {
-                    borderColor: accentColor,
-                    color: accentColor,
-                    backgroundColor: `${accentColor}18`,
-                  }
-                : undefined
-            }
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-              mode === 'interview'
-                ? 'border-[1.5px]'
-                : isDark
-                ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
-                : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
-            }`}
-          >
-            <Briefcase
-              className="w-3.5 h-3.5"
-              style={{ color: mode === 'interview' ? accentColor : undefined }}
-            />
-            <span>Interview</span>
-          </button>
-        </div>
-      </section>
-
-      {/* ============================================================ */}
-      {/* 3. SEARCH FIELD WITH REAL-TIME CLEAR & CTRL + K               */}
-      {/* ============================================================ */}
-      <section className="px-4 mt-2.5 z-10">
-        <div
-          onClick={() => searchInputRef.current?.focus()}
-          className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-all cursor-text ${
-            isDark
-              ? 'bg-[#17191C] border-[#292C30] focus-within:border-[#383C42]'
-              : 'bg-[#FFFFFF] border-[#E5E7EB] focus-within:border-[#D1D5DB] shadow-xs'
-          }`}
-        >
-          <Search className="w-3.5 h-3.5 text-[#73767C] shrink-0" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search questions, formulas, topics..."
-            className={`w-full bg-transparent text-xs focus:outline-none ${
-              isDark ? 'text-[#F5F5F4] placeholder:text-[#73767C]' : 'text-[#111827] placeholder:text-[#9CA3AF]'
-            }`}
-          />
-          {searchQuery ? (
+      {mode === 'reading' && (
+        <section className="px-4 mt-2.5 z-10">
+          <div className="grid grid-cols-3 gap-2">
+            {/* 1. Reading */}
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setSearchQuery('');
+              onClick={() => handleSelectMode('reading')}
+              style={{
+                borderColor: accentColor,
+                color: accentColor,
+                backgroundColor: `${accentColor}18`,
               }}
-              className="text-[#73767C] hover:text-[#F5F5F4] p-0.5"
+              className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer border-[1.5px]"
             >
-              <X className="w-3 h-3" />
+              <BookOpen className="w-3.5 h-3.5" style={{ color: accentColor }} />
+              <span>Reading</span>
             </button>
-          ) : (
-            <div className="flex items-center gap-1 shrink-0 select-none pointer-events-none">
-              <kbd
-                className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${
-                  isDark
-                    ? 'text-[#73767C] bg-[#111315] border-[#292C30]'
-                    : 'text-[#6B7280] bg-[#F3F4F6] border-[#E5E7EB]'
-                }`}
+
+            {/* 2. Exam */}
+            <button
+              type="button"
+              onClick={() => handleSelectMode('exam')}
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                isDark
+                  ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
+                  : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
+              }`}
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              <span>Exam</span>
+            </button>
+
+            {/* 3. Interview */}
+            <button
+              type="button"
+              onClick={() => handleSelectMode('interview')}
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                isDark
+                  ? 'bg-[#17191C] border border-[#292C30] text-[#A7A9AD] hover:bg-[#1D2024] hover:text-[#F5F5F4]'
+                  : 'bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] shadow-xs'
+              }`}
+            >
+              <Briefcase className="w-3.5 h-3.5" />
+              <span>Interview</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* ============================================================ */}
+      {/* 3. SCOPED SEARCH FIELD WITH REAL-TIME CLEAR & CTRL + K       */}
+      {/* ============================================================ */}
+      {showTopSearchBar && (
+        <section className={`${mode === 'reading' ? 'px-4 mt-2.5' : 'px-3 mt-2'} z-10`}>
+          <div
+            onClick={() => searchInputRef.current?.focus()}
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-all cursor-text ${
+              isDark
+                ? 'bg-[#17191C] border-[#292C30] focus-within:border-[#383C42]'
+                : 'bg-[#FFFFFF] border-[#E5E7EB] focus-within:border-[#D1D5DB] shadow-xs'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5 text-[#73767C] shrink-0" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={scopedSearchPlaceholder}
+              className={`w-full bg-transparent text-xs focus:outline-none ${
+                isDark ? 'text-[#F5F5F4] placeholder:text-[#73767C]' : 'text-[#111827] placeholder:text-[#9CA3AF]'
+              }`}
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSearchQuery('');
+                }}
+                className="text-[#73767C] hover:text-[#F5F5F4] p-0.5"
               >
-                Ctrl
-              </kbd>
-              <kbd
-                className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${
-                  isDark
-                    ? 'text-[#73767C] bg-[#111315] border-[#292C30]'
-                    : 'text-[#6B7280] bg-[#F3F4F6] border-[#E5E7EB]'
-                }`}
-              >
-                K
-              </kbd>
-            </div>
-          )}
-        </div>
-      </section>
+                <X className="w-3 h-3" />
+              </button>
+            ) : (
+              <div className="flex items-center gap-1 shrink-0 select-none pointer-events-none">
+                <kbd
+                  className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${
+                    isDark
+                      ? 'text-[#73767C] bg-[#111315] border-[#292C30]'
+                      : 'text-[#6B7280] bg-[#F3F4F6] border-[#E5E7EB]'
+                  }`}
+                >
+                  Ctrl
+                </kbd>
+                <kbd
+                  className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${
+                    isDark
+                      ? 'text-[#73767C] bg-[#111315] border-[#292C30]'
+                      : 'text-[#6B7280] bg-[#F3F4F6] border-[#E5E7EB]'
+                  }`}
+                >
+                  K
+                </kbd>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* ============================================================ */}
       {/* READING MODE: FOCUS TOGGLE                                   */}
@@ -961,64 +1189,81 @@ export const SidePanelShell: React.FC = () => {
       {/* ============================================================ */}
       {/* 5. INTERACTIVE WORKSPACE & REPOSITORY (BY MODE)              */}
       {/* ============================================================ */}
-      <main className="px-4 mt-3 flex-1 flex flex-col z-10 min-h-0 overflow-y-auto">
-        {/* ========================================================== */}
-        {/* INTERVIEW MODE WORKSPACE                                   */}
-        {/* ========================================================== */}
-        {mode === 'interview' && (
+      <main className={`${mode === 'reading' ? 'px-4 mt-3 pb-3' : 'px-3 mt-2 pb-2.5'} flex-1 flex flex-col z-10 min-h-0 overflow-hidden`}>
+        {mode === 'reading' && isMinimized && (
           <div
-            className={`rounded-2xl border p-3.5 flex flex-col flex-1 overflow-y-auto ${
-              isDark ? 'bg-[#17191C] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
+            className={`mb-2 px-3 py-2 rounded-xl border flex items-center justify-between text-xs ${
+              isDark ? 'bg-[#17191C] border-[#292C30] text-[#D4D4D8]' : 'bg-white border-[#E5E7EB] text-[#374151]'
             }`}
           >
-            {/* Sub-Navigation Tabs */}
-            <div className={`flex items-center justify-between pb-2 mb-3 border-b ${isDark ? 'border-[#292C30]' : 'border-[#E5E7EB]'}`}>
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                {[
-                  { id: 'questions', label: `Questions (${interviewData.questions.length})` },
-                  { id: 'mock', label: 'Live Mock' },
-                  { id: 'resume', label: 'Resume ATS' },
-                  { id: 'history', label: `History (${interviewData.sessions.length})` },
-                ].map((t) => (
+            <span>Reading workspace minimized.</span>
+            <button
+              type="button"
+              onClick={() => setIsMinimized(false)}
+              className="px-2 py-1 rounded-md font-semibold cursor-pointer"
+              style={{ color: accentColor, backgroundColor: `${accentColor}18` }}
+            >
+              Restore
+            </button>
+          </div>
+        )}
+        {mode === 'reading' && isMinimized ? null : (
+        <>
+        {/* ========================================================== */}
+        {/* INTERVIEW MODE WORKSPACE (PRIMARY SIDE NAV + DIRECT SECTION)*/}
+        {/* ========================================================== */}
+        {mode === 'interview' && (
+          <div className="flex gap-2 flex-1 min-h-0">
+            <SideSectionNav
+              items={interviewNavItems}
+              activeId={activeInterviewSection}
+              onSelect={setInterviewSubTab}
+              isDark={isDark}
+              accentColor={accentColor}
+              ariaLabel="Interview Mode Sections"
+            />
+
+            <div
+              className={`rounded-xl border p-3 flex flex-col flex-1 min-w-0 overflow-hidden ${
+                isDark ? 'bg-[#141619] border-[#24272C]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
+              }`}
+            >
+              {/* Single-Section Title Header (No duplicate sub-tab strip) */}
+              <div className={`flex items-center justify-between gap-2 pb-2 mb-2 border-b shrink-0 ${isDark ? 'border-[#24272C]' : 'border-[#E5E7EB]'}`}>
+                <div className="min-w-0">
+                  <h2 className={`text-xs font-bold truncate ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+                    {activeInterviewSection === 'questions' && 'Interview Questions'}
+                    {activeInterviewSection === 'mock' && 'Live Mock'}
+                    {activeInterviewSection === 'resume' && 'Resume ATS'}
+                    {activeInterviewSection === 'history' && 'Interview History'}
+                  </h2>
+                  <p className={`text-[10px] truncate ${isDark ? 'text-[#73767C]' : 'text-[#6B7280]'}`}>
+                    {activeInterviewSection === 'questions' && `${interviewData.questions.length} practice prompts`}
+                    {activeInterviewSection === 'mock' && 'Simulated technical & behavioral rounds'}
+                    {activeInterviewSection === 'resume' && 'ATS keyword & role alignment'}
+                    {activeInterviewSection === 'history' && `${interviewData.sessions.length} completed sessions`}
+                  </p>
+                </div>
+
+                {activeInterviewSection === 'questions' && (
                   <button
-                    key={t.id}
                     type="button"
-                    onClick={() => setInterviewSubTab(t.id as any)}
-                    style={
-                      interviewSubTab === t.id
-                        ? {
-                            backgroundColor: `${accentColor}18`,
-                            color: accentColor,
-                            borderColor: `${accentColor}40`,
-                          }
-                        : undefined
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                      interviewSubTab === t.id
-                        ? 'border shadow-xs'
-                        : isDark
-                        ? 'text-[#A7A9AD] hover:text-[#F5F5F4] hover:bg-[#111315]'
-                        : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]'
-                    }`}
+                    onClick={() => setShowAddNotesModal(true)}
+                    style={{
+                      backgroundColor: `${accentColor}16`,
+                      borderColor: `${accentColor}35`,
+                      color: accentColor,
+                    }}
+                    className="px-2.5 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer hover:opacity-90"
                   >
-                    {t.label}
+                    <Plus className="w-3 h-3" />
+                    <span>Add Question</span>
                   </button>
-                ))}
+                )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowAddNotesModal(true)}
-                style={{ color: accentColor }}
-                className="text-[10px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer ml-2 hover:opacity-80"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Add</span>
-              </button>
-            </div>
-
-            {/* TAB 1: QUESTION BANK */}
-            {interviewSubTab === 'questions' && (
+              {/* SECTION 1: QUESTIONS */}
+              {activeInterviewSection === 'questions' && (
               <div className="space-y-2.5 overflow-y-auto flex-1">
                 {/* Track Selector Filter Chips */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-[10px]">
@@ -1261,8 +1506,8 @@ export const SidePanelShell: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 2: LIVE MOCK SESSION RUNNER */}
-            {interviewSubTab === 'mock' && (
+            {/* SECTION 2: LIVE MOCK SESSION RUNNER */}
+            {activeInterviewSection === 'mock' && (
               <div className="space-y-3 overflow-y-auto flex-1">
                 {activeMockSession ? (
                   /* Active Live Mock Session in progress */
@@ -1433,9 +1678,9 @@ export const SidePanelShell: React.FC = () => {
                       <div className="grid grid-cols-2 gap-2">
                         {[
                           { id: 'round-dsa', title: 'DSA & Algorithms', duration: '35m', count: 5 },
-                          { id: 'round-system-design', title: 'System Design', duration: '45m', count: 4 },
-                          { id: 'round-tech-depth', title: 'Core Concurrency', duration: '30m', count: 4 },
-                          { id: 'round-behavioral', title: 'Behavioral (STAR)', duration: '25m', count: 3 },
+                          { id: 'round-system_design', title: 'System Design', duration: '45m', count: 4 },
+                          { id: 'round-technical', title: 'Core Concurrency', duration: '30m', count: 4 },
+                          { id: 'round-hr', title: 'Behavioral (STAR)', duration: '25m', count: 3 },
                         ].map((track) => {
                           const isSelected = selectedMockTrackId === track.id;
                           return (
@@ -1489,8 +1734,8 @@ export const SidePanelShell: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 3: RESUME ATS MATCHER */}
-            {interviewSubTab === 'resume' && (
+            {/* SECTION 3: RESUME ATS MATCHER */}
+            {activeInterviewSection === 'resume' && (
               <div className="space-y-3 overflow-y-auto flex-1">
                 {interviewData.resume && (
                   <div className={`p-3.5 rounded-xl border space-y-3 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
@@ -1561,7 +1806,7 @@ export const SidePanelShell: React.FC = () => {
                             <span className={`text-[10px] font-semibold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>{r}</span>
                             <button
                               type="button"
-                              onClick={() => handleStartMockRound('round-dsa')}
+                              onClick={() => handleStartMockRound(canonicalizeRoundId(r))}
                               style={{ color: accentColor }}
                               className="text-[9px] font-bold hover:underline cursor-pointer"
                             >
@@ -1597,15 +1842,23 @@ export const SidePanelShell: React.FC = () => {
                     <span>Select File</span>
                     <input
                       type="file"
-                      accept=".pdf,.docx,.txt"
+                      accept=".pdf,.docx,.txt,.md"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
                         if (f) {
-                          interviewService.analyzeResume(f.name, '').then(() => {
-                            loadModeData('interview');
-                            addToast({ type: 'success', message: `Analyzed ${f.name}` });
-                          });
+                          interviewService
+                            .uploadResumeFile(f)
+                            .then(() => {
+                              loadModeData('interview');
+                              addToast({ type: 'success', message: `Analyzed ${f.name}` });
+                            })
+                            .catch((err: any) => {
+                              addToast({
+                                type: 'error',
+                                message: err?.message || 'Unable to analyze resume.',
+                              });
+                            });
                         }
                       }}
                     />
@@ -1614,8 +1867,8 @@ export const SidePanelShell: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 4: MOCK SESSIONS HISTORY */}
-            {interviewSubTab === 'history' && (
+            {/* SECTION 4: MOCK SESSIONS HISTORY */}
+            {activeInterviewSection === 'history' && (
               <div className="space-y-2 overflow-y-auto flex-1">
                 {interviewData.sessions.length === 0 ? (
                   <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
@@ -1631,11 +1884,20 @@ export const SidePanelShell: React.FC = () => {
                     </div>
                     <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Interview Sessions Yet</div>
                     <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                      Head to the <span className="font-semibold" style={{ color: accentColor }}>Live Mock</span> tab to run your first timed interview practice round!
+                      Open <span className="font-semibold" style={{ color: accentColor }}>Live Mock</span> from the side navigation to run your first timed interview round!
                     </p>
                   </div>
                 ) : (
-                  interviewData.sessions.map((s) => (
+                  interviewData.sessions
+                    .filter((s) => {
+                      if (!searchQuery.trim()) return true;
+                      const sq = searchQuery.toLowerCase().trim();
+                      return (
+                        s.roundTitle.toLowerCase().includes(sq) ||
+                        (s.overallFeedback?.summary || '').toLowerCase().includes(sq)
+                      );
+                    })
+                    .map((s) => (
                     <div
                       key={s.id}
                       className={`p-3 rounded-xl border space-y-2 ${
@@ -1659,7 +1921,7 @@ export const SidePanelShell: React.FC = () => {
                             color: accentColor,
                           }}
                         >
-                          {s.status === 'completed' ? `Score: ${s.overallFeedback?.totalScore || 85}%` : s.status}
+                          {s.status === 'completed' ? `Score: ${formatScoreLabel(s.overallFeedback?.totalScore)}` : s.status}
                         </span>
                       </div>
 
@@ -1677,392 +1939,224 @@ export const SidePanelShell: React.FC = () => {
                 )}
               </div>
             )}
+            </div>
           </div>
         )}
 
         {/* ========================================================== */}
-        {/* EXAM MODE WORKSPACE                                        */}
+        {/* EXAM MODE WORKSPACE (PRIMARY SIDE NAV + DIRECT SECTION)    */}
         {/* ========================================================== */}
         {mode === 'exam' && (
-          <div
-            className={`rounded-2xl border p-3.5 flex flex-col flex-1 overflow-y-auto ${
-              isDark ? 'bg-[#17191C] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
-            }`}
-          >
-            {/* Sub-Navigation Tabs */}
-            <div className={`flex items-center justify-between pb-2 mb-3 border-b ${isDark ? 'border-[#292C30]' : 'border-[#E5E7EB]'}`}>
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                {[
-                  { id: 'all', label: `All (${totalModeItemsCount})` },
-                  { id: 'pyqs', label: `PYQs (${examData.pyqs.length})` },
-                  { id: 'formulas', label: `Formulas (${examData.formulas.length})` },
-                  { id: 'revision', label: `Revision (${examData.revisionNotes.length})` },
-                ].map((t) => (
+          <div className="flex gap-2 flex-1 min-h-0">
+            <SideSectionNav
+              items={examNavItems}
+              activeId={activeExamSection}
+              onSelect={(sec) => setSubView(sec)}
+              isDark={isDark}
+              accentColor={accentColor}
+              ariaLabel="Exam Mode Sections"
+            />
+
+            <ExamView
+              activeSection={activeExamSection}
+              onSelectSection={(sec) => setSubView(sec)}
+              externalSearchQuery={searchQuery}
+              isDark={isDark}
+              accentColor={accentColor}
+            />
+          </div>
+        )}
+
+        {/* ========================================================== */}
+        {/* READING MODE WORKSPACE (PRIMARY SIDE NAV + DIRECT SECTION) */}
+        {/* ========================================================== */}
+        {mode === 'reading' && (
+          <div className="flex gap-2 flex-1 min-h-0">
+            <SideSectionNav
+              items={readingNavItems}
+              activeId={activeReadingSection}
+              onSelect={(sec) => {
+                setSubView(sec);
+                if (sec === 'review') {
+                  useFlashcardsStore.getState().startReview().catch(() => {});
+                }
+              }}
+              isDark={isDark}
+              accentColor={accentColor}
+              ariaLabel="Reading Mode Sections"
+            />
+
+            <div
+              className={`rounded-xl border p-3 flex flex-col flex-1 min-w-0 overflow-hidden ${
+                isDark ? 'bg-[#141619] border-[#24272C]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
+              }`}
+            >
+              <div className={`flex items-center justify-between gap-2 pb-2 mb-2 border-b shrink-0 ${isDark ? 'border-[#24272C]' : 'border-[#E5E7EB]'}`}>
+                <div className="min-w-0">
+                  <h2 className={`text-xs font-bold truncate ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+                    {activeReadingSection === 'summary' && 'Summary & AI Explain'}
+                    {activeReadingSection === 'notes' && 'Reading Notes'}
+                    {activeReadingSection === 'bookmarks' && 'Bookmarks'}
+                    {activeReadingSection === 'flashcards' && 'Flashcards'}
+                    {activeReadingSection === 'review' && 'Spaced Review'}
+                  </h2>
+                </div>
+                {activeReadingSection === 'flashcards' && readingData.flashcards.length > 0 && (
                   <button
-                    key={t.id}
                     type="button"
-                    onClick={() => setExamSubTab(t.id as any)}
-                    style={
-                      examSubTab === t.id
-                        ? {
-                            backgroundColor: `${accentColor}18`,
-                            color: accentColor,
-                            borderColor: `${accentColor}40`,
-                          }
-                        : undefined
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                      examSubTab === t.id
-                        ? 'border shadow-xs'
-                        : isDark
-                        ? 'text-[#A7A9AD] hover:text-[#F5F5F4] hover:bg-[#111315]'
-                        : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowAddNotesModal(true)}
-                style={{ color: accentColor }}
-                className="text-[10px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer ml-2 hover:opacity-80"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Add</span>
-              </button>
-            </div>
-
-            <div className="space-y-2.5 overflow-y-auto flex-1">
-              {examSubTab === 'all' && totalModeItemsCount === 0 && (
-                <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
-                  <div
-                    className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center border"
+                    onClick={() => {
+                      setSubView('review');
+                      useFlashcardsStore.getState().startReview().catch(() => {});
+                    }}
                     style={{
-                      backgroundColor: `${accentColor}18`,
+                      backgroundColor: `${accentColor}16`,
                       borderColor: `${accentColor}35`,
                       color: accentColor,
                     }}
+                    className="px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer"
                   >
-                    <GraduationCap className="w-5 h-5" />
-                  </div>
-                  <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Exam Resources Stored Yet</div>
-                  <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                    Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to store formulas, previous year questions, or revision notes.
-                  </p>
-                </div>
-              )}
-
-              {/* FORMULAS */}
-              {(examSubTab === 'all' || examSubTab === 'formulas') && (
-                <div className="space-y-2">
-                  {examSubTab === 'formulas' && examData.formulas.length === 0 ? (
-                    <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
-                      <div
-                        className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center border"
-                        style={{
-                          backgroundColor: `${accentColor}18`,
-                          borderColor: `${accentColor}35`,
-                          color: accentColor,
-                        }}
-                      >
-                        <Calculator className="w-5 h-5" />
-                      </div>
-                      <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Formulas Saved Yet</div>
-                      <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                        Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to build your high-yield formula bank.
-                      </p>
-                    </div>
-                  ) : (
-                    examData.formulas
-                      .filter(
-                        (f) =>
-                          !searchQuery ||
-                          f.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          f.formula.toLowerCase().includes(searchQuery.toLowerCase())
-                      )
-                      .map((f) => (
-                        <div
-                          key={f.id}
-                          className={`p-3 rounded-xl border transition-colors space-y-2 ${
-                            isDark ? 'bg-[#111315] border-[#292C30] hover:border-[#383C42]' : 'bg-[#F9FAFB] border-[#E5E7EB] hover:border-[#D1D5DB]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>{f.name}</span>
-                            <span
-                              className="text-[9px] px-1.5 py-0.5 rounded font-semibold border"
-                              style={{
-                                backgroundColor: `${accentColor}18`,
-                                borderColor: `${accentColor}35`,
-                                color: accentColor,
-                              }}
-                            >
-                              {f.subject} • {f.topic}
-                            </span>
-                          </div>
-
-                          {/* Formula Math Box */}
-                          <div
-                            className={`p-2.5 rounded-lg font-mono text-xs border flex items-center justify-between ${
-                              isDark ? 'bg-[#0D0F10] border-[#202327]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
-                            }`}
-                            style={{ color: accentColor }}
-                          >
-                            <span className="truncate pr-2">{f.formula}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyFormula(f)}
-                              title="Copy formula"
-                              className="p-1 cursor-pointer hover:opacity-80"
-                              style={{ color: accentColor }}
-                            >
-                              {copiedFormulaId === f.id ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
-                            </button>
-                          </div>
-
-                          <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                            {f.explanation}
-                          </p>
-
-                          <div className="pt-1">
-                            <span className={`text-[10px] ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                              Ex: {f.example}
-                            </span>
-                          </div>
-                        </div>
-                      ))
-                  )}
-                </div>
-              )}
-
-              {/* PYQS */}
-              {(examSubTab === 'all' || examSubTab === 'pyqs') && (
-                <div className="space-y-2">
-                  {examSubTab === 'pyqs' && examData.pyqs.length === 0 ? (
-                    <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
-                      <div
-                        className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center border"
-                        style={{
-                          backgroundColor: `${accentColor}18`,
-                          borderColor: `${accentColor}35`,
-                          color: accentColor,
-                        }}
-                      >
-                        <FileText className="w-5 h-5" />
-                      </div>
-                      <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Previous Year Questions Yet</div>
-                      <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                        Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to save previous year questions and model solutions.
-                      </p>
-                    </div>
-                  ) : (
-                    examData.pyqs
-                      .filter(
-                        (q) =>
-                          !searchQuery ||
-                          q.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          q.prompt.toLowerCase().includes(searchQuery.toLowerCase())
-                      )
-                      .map((q) => {
-                        const isExpanded = expandedPyqId === q.id;
-                        return (
-                          <div
-                            key={q.id}
-                            className={`p-3 rounded-xl border transition-colors space-y-2 cursor-pointer ${
-                              isDark ? 'bg-[#111315] border-[#292C30] hover:border-[#383C42]' : 'bg-[#F9FAFB] border-[#E5E7EB] hover:border-[#D1D5DB]'
-                            }`}
-                            onClick={() => setExpandedPyqId(isExpanded ? null : q.id)}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>{q.title}</span>
-                              <span
-                                className="text-[9px] px-1.5 py-0.5 rounded font-semibold border"
-                                style={{
-                                  backgroundColor: `${accentColor}18`,
-                                  borderColor: `${accentColor}35`,
-                                  color: accentColor,
-                                }}
-                              >
-                                {q.year || 'Exam'} • {q.difficulty?.toUpperCase()}
-                              </span>
-                            </div>
-                            <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'} ${isExpanded ? '' : 'line-clamp-2'}`}>
-                              {q.prompt}
-                            </p>
-                            {isExpanded && q.sampleAnswer && (
-                              <div
-                                className={`mt-2 p-2 rounded-lg border text-[10px] leading-relaxed ${
-                                  isDark ? 'bg-[#0D0F10] border-[#202327] text-[#D1D5DB]' : 'bg-[#FFFFFF] border-[#E5E7EB] text-[#374151]'
-                                }`}
-                              >
-                                <span className="font-bold text-[#34D399]">Model Solution: </span>
-                                {q.sampleAnswer}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })
-                  )}
-                </div>
-              )}
-
-              {/* REVISION NOTES */}
-              {(examSubTab === 'all' || examSubTab === 'revision') && (
-                <div className="space-y-2">
-                  {examSubTab === 'revision' && examData.revisionNotes.length === 0 ? (
-                    <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
-                      <div
-                        className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center border"
-                        style={{
-                          backgroundColor: `${accentColor}18`,
-                          borderColor: `${accentColor}35`,
-                          color: accentColor,
-                        }}
-                      >
-                        <FileCheck className="w-5 h-5" />
-                      </div>
-                      <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Revision Notes Saved Yet</div>
-                      <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                        Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to record key topic summaries and cheat sheets.
-                      </p>
-                    </div>
-                  ) : (
-                    examData.revisionNotes
-                      .filter(
-                        (n) =>
-                          !searchQuery ||
-                          n.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          n.summary.toLowerCase().includes(searchQuery.toLowerCase())
-                      )
-                      .map((n) => (
-                        <div
-                          key={n.id}
-                          className={`p-3 rounded-xl border transition-colors space-y-2 ${
-                            isDark ? 'bg-[#111315] border-[#292C30] hover:border-[#383C42]' : 'bg-[#F9FAFB] border-[#E5E7EB] hover:border-[#D1D5DB]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>{n.title}</span>
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#12241C] text-[#34D399] font-medium border border-[#34D399]/25">
-                              {n.subject}
-                            </span>
-                          </div>
-                          <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                            {n.summary}
-                          </p>
-                          {n.keyPoints && n.keyPoints.length > 0 && (
-                            <div className={`space-y-1 pl-3 border-l text-[10px] ${isDark ? 'border-[#34D399]/30 text-[#D1D5DB]' : 'border-[#34D399]/40 text-[#374151]'}`}>
-                              {n.keyPoints.map((p, idx) => (
-                                <div key={idx}>• {p}</div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      ))
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* ========================================================== */}
-        {/* READING MODE WORKSPACE                                     */}
-        {/* ========================================================== */}
-        {mode === 'reading' && (
-          <div
-            className={`rounded-2xl border p-3.5 flex flex-col flex-1 overflow-y-auto ${
-              isDark ? 'bg-[#17191C] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
-            }`}
-          >
-            {/* Header */}
-            <div className={`flex items-center justify-between pb-2 mb-3 border-b ${isDark ? 'border-[#292C30]' : 'border-[#E5E7EB]'}`}>
-              <div className="flex items-center gap-2">
-                <span className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-                  Flashcards
-                </span>
-                <span
-                  className="text-[10px] px-2 py-0.5 rounded-full font-semibold border"
-                  style={{
-                    backgroundColor: `${accentColor}18`,
-                    borderColor: `${accentColor}35`,
-                    color: accentColor,
-                  }}
-                >
-                  {readingData.flashcards.length}
-                </span>
+                    Start Review
+                  </button>
+                )}
               </div>
-            </div>
 
-            <div className="space-y-2.5 overflow-y-auto flex-1">
-              {/* FLASHCARDS EMPTY STATE */}
-              {readingData.flashcards.length === 0 && (
-                <div className={`py-12 px-4 rounded-xl border border-dashed text-center flex flex-col items-center justify-center ${
-                  isDark ? 'border-[#292C30] bg-[#111315]/40 text-[#73767C]' : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#6B7280]'
-                }`}>
-                  <Sparkles className="w-8 h-8 mb-2 opacity-40" />
-                  <p className="text-xs font-medium">No flashcards created yet</p>
-                  <p className="text-[10px] mt-0.5 opacity-70">Select text and click Flashcard in Reading Mode to save flashcards here.</p>
-                </div>
-              )}
+              <div className="space-y-2.5 overflow-y-auto flex-1 pr-0.5">
+                {activeReadingSection === 'summary' && <ReadingView />}
 
-              {/* FLASHCARDS */}
-              {readingData.flashcards.length > 0 && (
-                <div className="space-y-2">
-                  {readingData.flashcards
-                    .filter(
-                      (fc) =>
-                        !searchQuery ||
-                        fc.front.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                        fc.back.toLowerCase().includes(searchQuery.toLowerCase())
-                    )
-                    .map((fc) => {
-                      const isFlipped = flippedCardId === fc.id;
-                      return (
-                        <div
-                          key={fc.id}
-                          onClick={() => setFlippedCardId(isFlipped ? null : fc.id)}
-                          style={isFlipped ? { borderColor: `${accentColor}60` } : undefined}
-                          className={`p-3.5 rounded-xl border transition-all space-y-2 cursor-pointer group ${
-                            isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] font-bold uppercase tracking-wider flex items-center gap-1" style={{ color: accentColor }}>
-                              <Sparkles className="w-3 h-3" />
-                              <span>{isFlipped ? 'Answer' : 'Question Prompt'}</span>
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className={`text-[9px] px-1.5 py-0.5 rounded border ${
-                                  isDark ? 'bg-[#17191C] text-[#73767C] border-[#292C30]' : 'bg-[#F3F4F6] text-[#6B7280] border-[#E5E7EB]'
+                {activeReadingSection === 'notes' && (
+                  <Notes currentUrl={useReadingStore.getState().pageUrl || undefined} />
+                )}
+
+                {activeReadingSection === 'bookmarks' && (
+                  <div className="space-y-2">
+                    {readingData.bookmarks.length === 0 ? (
+                      <div className={`py-10 px-4 rounded-xl border border-dashed text-center flex flex-col items-center justify-center ${
+                        isDark ? 'border-[#292C30] bg-[#111315]/40 text-[#73767C]' : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#6B7280]'
+                      }`}>
+                        <BookmarkIcon className="w-7 h-7 mb-2 opacity-40" />
+                        <p className="text-xs font-medium">No saved bookmarks yet</p>
+                        <p className="text-[10px] mt-0.5 opacity-70">Bookmark any page from Summary or Reading Toolbar.</p>
+                      </div>
+                    ) : (
+                      readingData.bookmarks
+                        .filter(
+                          (b) =>
+                            !searchQuery ||
+                            b.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                            (b.snippet || '').toLowerCase().includes(searchQuery.toLowerCase())
+                        )
+                        .map((bm) => (
+                          <div
+                            key={bm.id}
+                            className={`p-3 rounded-xl border space-y-1.5 ${
+                              isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <a
+                                href={bm.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={`text-xs font-semibold hover:underline line-clamp-2 ${
+                                  isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'
                                 }`}
                               >
-                                Click to Flip
-                              </span>
+                                {bm.title}
+                              </a>
                               <button
                                 type="button"
-                                onClick={(e) => handleDeleteFlashcard(fc.id, e)}
-                                className="p-1 rounded text-[#73767C] hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                                title="Delete flashcard"
+                                onClick={async () => {
+                                  await bookmarksService.remove(bm.id);
+                                  loadModeData('reading');
+                                  addToast({ type: 'info', message: 'Bookmark removed' });
+                                }}
+                                className="p-1 rounded text-[#73767C] hover:text-rose-500 cursor-pointer shrink-0"
+                                title="Delete bookmark"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
+                            {bm.snippet && (
+                              <p className={`text-[11px] line-clamp-2 ${isDark ? 'text-[#A7A9AD]' : 'text-[#4B5563]'}`}>
+                                {bm.snippet}
+                              </p>
+                            )}
                           </div>
-                          <div className={`text-xs font-semibold leading-relaxed ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-                            {isFlipped ? fc.back : fc.front}
-                          </div>
-                        </div>
-                      );
-                    })}
-                </div>
-              )}
+                        ))
+                    )}
+                  </div>
+                )}
+
+                {activeReadingSection === 'flashcards' && (
+                  <>
+                    {readingData.flashcards.length === 0 ? (
+                      <div className={`py-12 px-4 rounded-xl border border-dashed text-center flex flex-col items-center justify-center ${
+                        isDark ? 'border-[#292C30] bg-[#111315]/40 text-[#73767C]' : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#6B7280]'
+                      }`}>
+                        <Sparkles className="w-8 h-8 mb-2 opacity-40" />
+                        <p className="text-xs font-medium">No flashcards created yet</p>
+                        <p className="text-[10px] mt-0.5 opacity-70">Select text and click Flashcard in Reading Mode to save flashcards here.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {readingData.flashcards
+                          .filter(
+                            (fc) =>
+                              !searchQuery ||
+                              fc.front.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                              fc.back.toLowerCase().includes(searchQuery.toLowerCase())
+                          )
+                          .map((fc) => {
+                            const isFlipped = flippedCardId === fc.id;
+                            return (
+                              <div
+                                key={fc.id}
+                                onClick={() => setFlippedCardId(isFlipped ? null : fc.id)}
+                                style={isFlipped ? { borderColor: `${accentColor}60` } : undefined}
+                                className={`p-3.5 rounded-xl border transition-all space-y-2 cursor-pointer group ${
+                                  isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold uppercase tracking-wider flex items-center gap-1" style={{ color: accentColor }}>
+                                    <Sparkles className="w-3 h-3" />
+                                    <span>{isFlipped ? 'Answer' : 'Question Prompt'}</span>
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`text-[9px] px-1.5 py-0.5 rounded border ${
+                                        isDark ? 'bg-[#17191C] text-[#73767C] border-[#292C30]' : 'bg-[#F3F4F6] text-[#6B7280] border-[#E5E7EB]'
+                                      }`}
+                                    >
+                                      Click to Flip
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => handleDeleteFlashcard(fc.id, e)}
+                                      className="p-1 rounded text-[#73767C] hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                                      title="Delete flashcard"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className={`text-xs font-semibold leading-relaxed ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+                                  {isFlipped ? fc.back : fc.front}
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {activeReadingSection === 'review' && <FlashcardReview />}
+              </div>
             </div>
           </div>
+        )}
+        </>
         )}
       </main>
 
@@ -2381,7 +2475,7 @@ export const SidePanelShell: React.FC = () => {
                 type="password"
                 value={apiConfig.apiKey || ''}
                 onChange={(e) => setApiConfig({ ...apiConfig, apiKey: e.target.value })}
-                placeholder="AI provider API key"
+                placeholder="Optional AI provider API key"
                 className={`w-full p-2 rounded-md font-mono text-xs focus:outline-none border ${
                   isDark
                     ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'

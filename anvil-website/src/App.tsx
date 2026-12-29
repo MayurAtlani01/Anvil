@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { Navbar } from './components/Navbar';
 import { Hero } from './components/Hero';
 import { ThreeModes } from './components/ThreeModes';
@@ -15,6 +15,9 @@ import { ForgotPasswordPage } from './features/auth/pages/ForgotPasswordPage';
 import { ResetPasswordPage } from './features/auth/pages/ResetPasswordPage';
 import { VerifyEmailPage } from './features/auth/pages/VerifyEmailPage';
 import { AccountPage } from './features/auth/pages/AccountPage';
+
+// Loaded only when opened, so the home page stays light.
+const StudioApp = lazy(() => import('./studio/StudioApp'));
 
 export const App: React.FC = () => {
   const [currentPath, setCurrentPath] = useState<string>(() =>
@@ -33,6 +36,11 @@ export const App: React.FC = () => {
 
   const navigate = (to: string) => {
     if (typeof window === 'undefined') return;
+    // A full load: the extension's page tools stay off the Studio (see its manifest) and would cover its buttons.
+    if (to.startsWith('/studio')) {
+      window.location.assign(to);
+      return;
+    }
     window.history.pushState({}, '', to);
     setCurrentPath(window.location.pathname);
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -86,6 +94,14 @@ export const App: React.FC = () => {
     return <AccountPage onNavigate={navigate} />;
   }
 
+  if (normalizedPath === '/studio') {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#0B0D10]" />}>
+        <StudioApp onNavigate={navigate} />
+      </Suspense>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#111111] text-[#F5F5F5] selection:bg-[#FF6B5A]/25 selection:text-[#FF6B5A] relative">
       <SparkCanvas />
@@ -95,6 +111,7 @@ export const App: React.FC = () => {
         onGetAnvil={() => setIsGetAnvilOpen(true)}
         onOpenSearch={() => setIsSearchOpen(true)}
         onLogin={() => navigate('/login')}
+        onOpenStudio={() => navigate('/studio')}
       />
 
       {/* Main Page Flow */}

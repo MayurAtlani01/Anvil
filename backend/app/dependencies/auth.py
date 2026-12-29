@@ -98,4 +98,7 @@ def get_optional_user(
         return user
 
     cookie_token = request.cookies.get(ACCESS_COOKIE)
-    return _authenticate(request, cookie_token, db) if cookie_token else None
+    if not cookie_token:
+        return None
+    reject_cross_site_cookie_use(request)
+    return _authenticate(request, cookie_token, db)

@@ -2,6 +2,7 @@ import { CreateNoteInput, NotesService } from '../api/notes';
 import { Note } from '@/types';
 import { storage } from './storage';
 import { apiFetch } from '../api/apiClient';
+import { normalizeHttpUrl, savedPageUrl, urlsMatchExact } from '@/utils/urlSafety';
 
 const NOTES_STORAGE_KEY = 'anvil_notes_data';
 
@@ -17,16 +18,16 @@ export class StorageNotesService implements NotesService {
   }
 
   async list(url?: string): Promise<Note[]> {
-    const query = url ? `?url=${encodeURIComponent(url)}` : '';
+    const cleanUrl = url !== undefined ? normalizeHttpUrl(url) : undefined;
+    const query = cleanUrl ? `?url=${encodeURIComponent(cleanUrl)}` : '';
     const apiData = await apiFetch<Note[]>(`/api/notes${query}`);
     if (apiData !== null) {
       return apiData;
     }
 
     const notes = await this.getStoredNotes();
-    if (url) {
-      const cleanUrl = url.split('#')[0].split('?')[0];
-      return notes.filter((n) => n.url.includes(cleanUrl) || cleanUrl.includes(n.url));
+    if (cleanUrl) {
+      return notes.filter((n) => urlsMatchExact(n.url, cleanUrl));
     }
     return notes.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
@@ -41,9 +42,11 @@ export class StorageNotesService implements NotesService {
   }
 
   async create(input: CreateNoteInput): Promise<Note> {
+    const savedUrl = savedPageUrl(input.url);
+    const normalizedInput = { ...input, url: savedUrl };
     const apiData = await apiFetch<Note>('/api/notes', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify(normalizedInput),
     });
     if (apiData !== null) {
       return apiData;
@@ -52,7 +55,7 @@ export class StorageNotesService implements NotesService {
     const notes = await this.getStoredNotes();
     const newNote: Note = {
       id: `note-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      url: input.url,
+      url: savedUrl,
       pageTitle: input.pageTitle || 'Web Page Note',
       selectionText: input.selectionText,
       content: input.content,

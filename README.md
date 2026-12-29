@@ -16,7 +16,6 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-000000?style=flat-square&logo=fastapi&logoColor=009688)
 ![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-000000?style=flat-square)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-000000?style=flat-square&logo=postgresql&logoColor=4169E1)
-![JWT](https://img.shields.io/badge/Auth-JWT-000000?style=flat-square&logo=jsonwebtokens&logoColor=FFFFFF)
 ![Vercel](https://img.shields.io/badge/Website-Vercel-000000?style=flat-square&logo=vercel&logoColor=FFFFFF)
 
 **[Marketing Site](https://anvil-nine-taupe.vercel.app/)** &nbsp;·&nbsp; **[Repository](https://github.com/MayurAtlani01/Anvil)** &nbsp;·&nbsp; **Chrome Web Store — not yet published, see [Installation](#installation)**
@@ -42,7 +41,6 @@
 - [Frontend Architecture](#frontend-architecture)
 - [Backend Architecture](#backend-architecture)
 - [AI Architecture](#ai-architecture)
-- [Authentication and Security](#authentication-and-security)
 - [Permissions](#permissions)
 - [Mode Architecture](#mode-architecture)
 - [Reading Mode — Technical Deep Dive](#reading-mode--technical-deep-dive)
@@ -77,7 +75,7 @@
 
 ANVIL is a Manifest V3 Chrome extension that turns any web page into a workspace for three kinds of study: **Reading**, **Interview preparation**, and **Exam revision**. Instead of copying text into a separate AI chat tab, ANVIL activates directly on the page you're already on — a selection toolbar, a collapsible feature rail, and a full side panel are all injected in place, so the context (the page, the selection, the mode you're in) never has to be re-explained.
 
-The project is genuinely full-stack: a React 18 + TypeScript extension frontend (built with Vite and CRXJS) talks to a FastAPI + SQLAlchemy backend over a versioned REST API, with JWT authentication, a real relational schema (SQLite for local development, PostgreSQL in production), and a pluggable AI provider layer (Gemini or OpenAI-compatible). Every extension surface — popup, side panel, and content script — also works with **no backend running at all**, falling back to `chrome.storage.local` for persistence and to free public APIs (Free Dictionary, Datamuse, MyMemory) for word lookups and translation, so the extension is never left completely inert if the user hasn't configured a backend.
+The project is genuinely full-stack: a React 18 + TypeScript extension frontend (built with Vite and CRXJS) talks to a FastAPI + SQLAlchemy backend over a versioned REST API, backed by a relational schema (SQLite for local development, PostgreSQL in production) and a pluggable AI provider layer (Gemini or OpenAI-compatible). Every extension surface — popup, side panel, and content script — also works with **no backend running at all**, falling back to `chrome.storage.local` for persistence and to free public APIs (Free Dictionary, Datamuse, MyMemory) for word lookups and translation, so the extension is never left completely inert if the user hasn't configured a backend.
 
 **Who it's for:** students and job-seekers who want a single tool that stays with them across reading, interview prep, and exam revision, instead of three unrelated apps.
 
@@ -115,7 +113,7 @@ The three modes are a deliberate choice, not three unrelated features bolted tog
 
 **What this project demonstrates:**
 
-`Manifest V3 extension architecture` · `chrome.sidePanel API` · `Shadow DOM content-script isolation` · `Service-worker message routing` · `Mixed-content / CORS bypass via background relay` · `FastAPI REST backend` · `JWT authentication` · `SQLAlchemy ORM with relational schema` · `Pluggable LLM provider abstraction (Gemini / OpenAI)` · `SuperMemo SM-2 spaced repetition (implemented twice — client and server)` · `Graceful multi-tier storage fallback` · `pytest backend test suite`
+`Manifest V3 extension architecture` · `chrome.sidePanel API` · `Shadow DOM content-script isolation` · `Service-worker message routing` · `Mixed-content / CORS bypass via background relay` · `FastAPI REST backend` · `SQLAlchemy ORM with relational schema` · `Pluggable LLM provider abstraction (Gemini / OpenAI)` · `SuperMemo SM-2 spaced repetition (implemented twice — client and server)` · `Graceful multi-tier storage fallback` · `pytest backend test suite`
 
 **A few things worth reading before the rest of the document:**
 
@@ -138,8 +136,7 @@ The three modes are a deliberate choice, not three unrelated features bolted tog
 | **Flashcards & Spaced Repetition** | A SuperMemo SM-2 review queue shared across all three modes, computed identically client-side and server-side |
 | **Study Analytics** | Streaks, total study time, cards reviewed, and per-topic accuracy, computed from real activity, not seeded data |
 | **Selection Toolbar** | A floating, Shadow-DOM-isolated toolbar that appears on text selection with Explain / Translate / Highlight / Note / Flashcard / Read actions |
-| **Optional Backend Sync** | Every feature works fully offline against `chrome.storage.local`; entering a backend URL in Settings switches persistence to the FastAPI service without changing the UI |
-| **Authentication** | Email/password registration and login against the FastAPI backend, JWT-protected routes, guest mode when no account is configured |
+| **Offline-First Storage** | Every feature works fully offline against `chrome.storage.local`; user-scoped cloud persistence is temporarily disabled while authentication is being redesigned |
 
 <br>
 
@@ -149,14 +146,13 @@ The three modes are a deliberate choice, not three unrelated features bolted tog
 |---|---|
 | **Extension Framework** | Chrome Manifest V3, `@crxjs/vite-plugin` |
 | **Extension Frontend** | React 18, TypeScript, Vite |
-| **State Management** | Zustand (10 domain stores: auth, mode, reading, interview, exam, flashcards, bookmarks, notes, progress, theme, toast) |
+| **State Management** | Zustand (10 domain stores: mode, reading, interview, exam, flashcards, bookmarks, notes, progress, theme, toast) |
 | **Styling** | Tailwind CSS with a custom `anvil` color palette and design tokens |
 | **Icons** | lucide-react |
 | **Extension Storage** | `chrome.storage.local`, with `localStorage` and in-memory fallbacks |
 | **Backend Framework** | Python, FastAPI, Uvicorn |
 | **ORM / Database** | SQLAlchemy 2.x; SQLite for local development, PostgreSQL (via `psycopg`) in production |
 | **Validation** | Pydantic v2, `pydantic-settings` |
-| **Authentication** | PyJWT, `bcrypt` password hashing |
 | **AI Providers** | Google Gemini (`generativelanguage.googleapis.com`) or OpenAI-compatible chat completions, selected via `AI_PROVIDER` |
 | **Free Fallback APIs (client-side, no key required)** | Free Dictionary API, Datamuse, MyMemory Translation |
 | **Backend Testing** | pytest, `pytest-asyncio`, FastAPI `TestClient` |
@@ -247,7 +243,7 @@ Built with **React 18 + TypeScript + Vite**, bundled by `@crxjs/vite-plugin` so 
 
 **State management — Zustand, one store per domain:**
 
-`useAuthStore` · `useModeStore` · `useReadingStore` · `useInterviewStore` · `useExamStore` · `useFlashcardsStore` · `useBookmarksStore` · `useNotesStore` · `useProgressStore` · `useThemeStore` · `useToastStore`
+`useModeStore` · `useReadingStore` · `useInterviewStore` · `useExamStore` · `useFlashcardsStore` · `useBookmarksStore` · `useNotesStore` · `useProgressStore` · `useThemeStore` · `useToastStore`
 
 Each store calls into a matching service in `src/services/`, rather than talking to `chrome.storage` or `fetch` directly — this is the seam that lets every feature run identically whether a backend is configured or not.
 
@@ -279,11 +275,11 @@ Built with **FastAPI + SQLAlchemy**, using a conventional layered structure:
 
 | Layer | Location | Responsibility |
 |---|---|---|
-| Routers | `app/routers/` | Endpoint definitions per domain (auth, notes, flashcards, exam, interview, progress, ai, bookmarks, annotations, health) |
+| Routers | `app/routers/` | Endpoint definitions per domain (notes, flashcards, exam, interview, progress, ai, bookmarks, annotations, health) |
 | Schemas | `app/schemas/` | Pydantic request/response models, one file per domain |
 | Services | `app/services/` | Business logic that isn't pure CRUD — `ai_service.py` (provider abstraction) and `sm2_service.py` (spaced-repetition math) |
-| Dependencies | `app/dependencies/auth.py` | `get_current_user` (strict JWT) and `get_optional_user` (guest-mode-friendly) FastAPI dependencies |
-| Core | `app/core/` | `config.py` (Pydantic settings) and `security.py` (bcrypt hashing, JWT issuing/decoding) |
+| Dependencies | `app/dependencies/` | `get_db` and `require_authenticated_persistence` (temporarily disables user-scoped cloud endpoints until new auth is implemented) |
+| Core | `app/core/` | `config.py` (Pydantic settings) |
 | Models | `app/db/models.py` | SQLAlchemy ORM models — the source of truth for the schema |
 
 The app is wired up in `app/main.py` behind a `lifespan` context manager that calls `init_db()` on startup — table creation is automatic (`Base.metadata.create_all`), with a caught exception and a warning log if the configured database isn't reachable yet, rather than a hard crash.
@@ -312,37 +308,6 @@ Each method tries the backend first via `apiFetch()`. If that fails (no backend 
 - A fixed, clearly-labeled feedback shape for `evaluateAnswer` if the backend is unreachable.
 
 This split means the backend can be a strict, honest API (never inventing an AI response) while the extension itself is never left with a dead button — the trade-off being that the offline fallback quality is deliberately lower than a real LLM call.
-
-<br>
-
-## Authentication and Security
-
-**Flow:**
-
-```
-Register (email + password)
-  ↓
-bcrypt hash (12 rounds) — POST /api/auth/register
-  ↓
-Login — POST /api/auth/login
-  ↓
-Verify hash, issue JWT (HS256, 24h expiry by default)
-  ↓
-Token stored in chrome.storage.local (anvil_auth_token)
-  ↓
-Subsequent requests: Authorization: Bearer <token>
-  ↓
-GET /api/auth/me — validated via get_current_user dependency
-```
-
-**Implemented:**
-- Password hashing with `bcrypt` (12 salt rounds), never stored or logged in plaintext.
-- JWT issuance and verification via `PyJWT`, with `sub`, `exp`, and `iat` claims.
-- A strict dependency (`get_current_user`) for protected routes and an optional one (`get_optional_user`) for routes that should work in guest mode.
-- Environment-variable configuration (`SECRET_KEY`, `DATABASE_URL`, `AI_API_KEY`) via `pydantic-settings`, with `.env` excluded from version control by `.gitignore`.
-- No API keys or JWT secrets are ever sent to or stored in the extension's UI beyond the token itself.
-
-**Explicitly not implemented (as of this inspection):** OAuth/social login, refresh tokens or token revocation, rate limiting, CSRF protection (mitigated somewhat by the Bearer-token model rather than cookies), and encryption at rest. `Settings.SECRET_KEY` also ships with an insecure development default (`"anvil-insecure-secret-key-for-development-only-change-in-prod"`) that must be overridden via `.env` before any real deployment. Treat these as [Future Scope](#future-scope), not current guarantees.
 
 <br>
 
@@ -534,115 +499,106 @@ Base path: none (mounted at root) · Interactive docs at `/docs` (Swagger) and `
 </details>
 
 <details>
-<summary><strong>Auth</strong></summary>
-
-| Method | Endpoint | Auth | Purpose |
-|---|---|---|---|
-| POST | `/api/auth/register` | No | Register a new user (bcrypt-hashed password) |
-| POST | `/api/auth/login` | No | Authenticate, issue JWT |
-| GET | `/api/auth/me` | Yes | Get current user's profile |
-
-</details>
-
-<details>
 <summary><strong>Notes</strong></summary>
 
-| Method | Endpoint | Auth | Purpose |
+| Method | Endpoint | Status | Purpose |
 |---|---|---|---|
-| GET | `/api/notes` | Optional | List notes |
-| GET | `/api/notes/search` | Optional | Search notes |
-| POST | `/api/notes` | Optional | Create a note |
-| GET | `/api/notes/{id}` | Optional | Get a single note |
-| PUT | `/api/notes/{id}` | Optional | Update a note |
-| DELETE | `/api/notes/{id}` | Optional | Delete a note |
+| GET | `/api/notes` | Temporarily disabled (`503`) | List notes |
+| GET | `/api/notes/search` | Temporarily disabled (`503`) | Search notes |
+| POST | `/api/notes` | Temporarily disabled (`503`) | Create a note |
+| GET | `/api/notes/{id}` | Temporarily disabled (`503`) | Get a single note |
+| PUT | `/api/notes/{id}` | Temporarily disabled (`503`) | Update a note |
+| DELETE | `/api/notes/{id}` | Temporarily disabled (`503`) | Delete a note |
 
 </details>
 
 <details>
 <summary><strong>Annotations</strong></summary>
 
-| Method | Endpoint | Auth | Purpose |
+| Method | Endpoint | Status | Purpose |
 |---|---|---|---|
-| GET | `/api/annotations` | Optional | List highlights |
-| POST | `/api/annotations` | Optional | Create a highlight |
-| DELETE | `/api/annotations/clear` | Optional | Clear all highlights (bulk) |
-| DELETE | `/api/annotations/{id}` | Optional | Delete one highlight |
+| GET | `/api/annotations` | Temporarily disabled (`503`) | List highlights |
+| POST | `/api/annotations` | Temporarily disabled (`503`) | Create a highlight |
+| DELETE | `/api/annotations/clear` | Temporarily disabled (`503`) | Clear all highlights (bulk) |
+| DELETE | `/api/annotations/{id}` | Temporarily disabled (`503`) | Delete one highlight |
 
 </details>
 
 <details>
 <summary><strong>Flashcards</strong></summary>
 
-| Method | Endpoint | Auth | Purpose |
+| Method | Endpoint | Status | Purpose |
 |---|---|---|---|
-| GET | `/api/flashcards` | Optional | List flashcards |
-| GET | `/api/flashcards/review-queue` | Optional | Cards due for review |
-| POST | `/api/flashcards` | Optional | Create a flashcard |
-| GET | `/api/flashcards/{id}` | Optional | Get a flashcard |
-| PUT | `/api/flashcards/{id}` | Optional | Update a flashcard |
-| POST | `/api/flashcards/{id}/review` | Optional | Submit a review rating, run SM-2 |
-| DELETE | `/api/flashcards/{id}` | Optional | Delete a flashcard |
+| GET | `/api/flashcards` | Temporarily disabled (`503`) | List flashcards |
+| GET | `/api/flashcards/review-queue` | Temporarily disabled (`503`) | Cards due for review |
+| POST | `/api/flashcards` | Temporarily disabled (`503`) | Create a flashcard |
+| GET | `/api/flashcards/{id}` | Temporarily disabled (`503`) | Get a flashcard |
+| PUT | `/api/flashcards/{id}` | Temporarily disabled (`503`) | Update a flashcard |
+| POST | `/api/flashcards/{id}/review` | Temporarily disabled (`503`) | Submit a review rating, run SM-2 |
+| DELETE | `/api/flashcards/{id}` | Temporarily disabled (`503`) | Delete a flashcard |
 
 </details>
 
 <details>
 <summary><strong>Bookmarks</strong></summary>
 
-| Method | Endpoint | Auth | Purpose |
+| Method | Endpoint | Status | Purpose |
 |---|---|---|---|
-| GET | `/api/bookmarks` | Optional | List bookmarks |
-| GET | `/api/bookmarks/check` | Optional | Check whether a URL is bookmarked |
-| POST | `/api/bookmarks` | Optional | Create a bookmark |
-| POST | `/api/bookmarks/toggle` | Optional | Toggle bookmark state for a URL |
-| GET | `/api/bookmarks/{id}` | Optional | Get a bookmark |
-| DELETE | `/api/bookmarks/{id}` | Optional | Delete a bookmark |
+| GET | `/api/bookmarks` | Temporarily disabled (`503`) | List bookmarks |
+| GET | `/api/bookmarks/check` | Temporarily disabled (`503`) | Check whether a URL is bookmarked |
+| POST | `/api/bookmarks` | Temporarily disabled (`503`) | Create a bookmark |
+| POST | `/api/bookmarks/toggle` | Temporarily disabled (`503`) | Toggle bookmark state for a URL |
+| GET | `/api/bookmarks/{id}` | Temporarily disabled (`503`) | Get a bookmark |
+| DELETE | `/api/bookmarks/{id}` | Temporarily disabled (`503`) | Delete a bookmark |
 
 </details>
 
 <details>
 <summary><strong>Exam Mode</strong></summary>
 
-| Method | Endpoint | Auth | Purpose |
+| Method | Endpoint | Status | Purpose |
 |---|---|---|---|
-| GET | `/api/exam/pyqs` | Optional | List/filter Previous Year Questions |
-| GET | `/api/exam/pyqs/{id}` | Optional | Get one PYQ |
-| POST | `/api/exam/pyqs` | Optional | Create a PYQ |
-| GET | `/api/exam/formulas` | Optional | List formulas |
-| POST | `/api/exam/formulas` | Optional | Create a formula |
-| GET | `/api/exam/revision-notes` | Optional | List revision notes |
-| POST | `/api/exam/revision-notes` | Optional | Create a revision note |
-| GET | `/api/exam/subjects` | Optional | List distinct subjects |
-| GET | `/api/exam/topics` | Optional | List distinct topics |
-| GET | `/api/exam/frequently-asked-topics` | Optional | Ranked topic list |
+| GET | `/api/exam/pyqs/library` | Active (curated only) | List curated Anvil Library PYQs |
+| GET | `/api/exam/pyqs` | Active only for `scope=library`; `503` otherwise | List/filter Previous Year Questions |
+| GET | `/api/exam/pyqs/{id}` | Active (curated only) | Get one curated PYQ |
+| POST | `/api/exam/pyqs` | Temporarily disabled (`503`) | Create a PYQ |
+| GET | `/api/exam/formulas/library` | Active (curated only) | List curated Anvil Formulas |
+| GET | `/api/exam/formulas` | Active only for `scope=library`; `503` otherwise | List formulas |
+| POST | `/api/exam/formulas` | Temporarily disabled (`503`) | Create a formula |
+| GET | `/api/exam/revision-notes` | Temporarily disabled (`503`) | List revision notes |
+| POST | `/api/exam/revision-notes` | Temporarily disabled (`503`) | Create a revision note |
+| GET | `/api/exam/subjects` | Active (curated only) | List distinct curated subjects |
+| GET | `/api/exam/topics` | Active (curated only) | List distinct curated topics |
+| GET | `/api/exam/bookmarks` | Temporarily disabled (`503`) | List exam bookmarks |
 
 </details>
 
 <details>
 <summary><strong>Interview Mode</strong></summary>
 
-| Method | Endpoint | Auth | Purpose |
+| Method | Endpoint | Status | Purpose |
 |---|---|---|---|
-| GET | `/api/interview/rounds` | Optional | List practice rounds |
-| GET | `/api/interview/questions` | Optional | List interview questions |
-| POST | `/api/interview/questions` | Optional | Create an interview question |
-| POST | `/api/interview/sessions` | Optional | Start a session |
-| GET | `/api/interview/sessions` | Optional | List sessions |
-| GET | `/api/interview/sessions/{id}` | Optional | Get a session |
-| POST | `/api/interview/sessions/{id}/answer` | Optional | Submit an answer for scoring |
-| POST | `/api/interview/sessions/{id}/finish` | Optional | Finalize and compute overall feedback |
-| POST | `/api/interview/resume/analyze` | Optional | Analyze an uploaded resume |
-| GET | `/api/interview/resume/latest` | Optional | Get the latest resume analysis |
+| GET | `/api/interview/rounds` | Active (curated counts) | List practice rounds |
+| GET | `/api/interview/questions` | Active (curated only) | List curated interview questions |
+| POST | `/api/interview/questions` | Temporarily disabled (`503`) | Create an interview question |
+| POST | `/api/interview/sessions` | Temporarily disabled (`503`) | Start a session |
+| GET | `/api/interview/sessions` | Temporarily disabled (`503`) | List sessions |
+| GET | `/api/interview/sessions/{id}` | Temporarily disabled (`503`) | Get a session |
+| POST | `/api/interview/sessions/{id}/answer` | Temporarily disabled (`503`) | Submit an answer for scoring |
+| POST | `/api/interview/sessions/{id}/finish` | Temporarily disabled (`503`) | Finalize and compute overall feedback |
+| POST | `/api/interview/resume/analyze` | Temporarily disabled (`503`) | Analyze an uploaded resume |
+| GET | `/api/interview/resume/latest` | Temporarily disabled (`503`) | Get the latest resume analysis |
 
 </details>
 
 <details>
 <summary><strong>Progress & Analytics</strong></summary>
 
-| Method | Endpoint | Auth | Purpose |
+| Method | Endpoint | Status | Purpose |
 |---|---|---|---|
-| GET | `/api/progress/stats` | Optional | Aggregate study stats (streaks, time, accuracy) |
-| POST | `/api/progress/activity` | Optional | Log a progress/activity entry |
-| POST | `/api/progress/reset` | Optional | Reset progress data |
+| GET | `/api/progress/stats` | Temporarily disabled (`503`) | Aggregate study stats (streaks, time, accuracy) |
+| POST | `/api/progress/activity` | Temporarily disabled (`503`) | Log a progress/activity entry |
+| POST | `/api/progress/reset` | Temporarily disabled (`503`) | Reset progress data |
 
 </details>
 
@@ -659,7 +615,7 @@ Base path: none (mounted at root) · Interactive docs at `/docs` (Swagger) and `
 
 </details>
 
-> "Optional" auth above means the route accepts a request with or without a bearer token (`get_optional_user`); user-scoped data is only returned or written when a valid token is present, otherwise the route behaves in a guest-friendly way. Exact per-route behavior for anonymous requests should be confirmed against each router's implementation. `[verify against repository]`
+> Note: User-scoped cloud CRUD persistence endpoints are temporarily restricted (`503 Service Unavailable`) following removal of the legacy authentication system, while a new authentication architecture is designed. Extension features continue operating against local `chrome.storage.local`.
 
 <br>
 
@@ -673,8 +629,7 @@ ANVIL has **two independent persistence layers**, kept in sync by the extension'
 
 | Table | Purpose |
 |---|---|
-| `users` | Account credentials, JWT subject |
-| `bookmarks` | Cross-mode saved items, optionally user-scoped |
+| `bookmarks` | Cross-mode saved items |
 | `notes` | Page notes with color/tags |
 | `annotations` | Highlights, with `range_info` for DOM reapplication |
 | `flashcards` | SM-2 fields (`interval`, `repetition`, `ease_factor`, `next_review_date`) |
@@ -686,7 +641,7 @@ ANVIL has **two independent persistence layers**, kept in sync by the extension'
 | `resume_analyses` | Resume-analysis results |
 | `progress_entries` | Per-activity analytics events |
 
-Most tables use a nullable `user_id` foreign key (`ondelete="CASCADE"` or `"SET NULL"` depending on the table), which is what allows the "guest mode" experience — data can be written and read without a logged-in user, and later attributed to an account if one is created.
+Tables retain a nullable `user_id` column (without an active foreign key to `users.id`) to preserve existing data compatibility until the new authentication system is implemented.
 
 **Merge strategy:** when a backend is configured, list-fetching services (e.g. `flashcardsService.list()`) query the backend, merge the result into the local cache keyed by ID (backend data wins on conflict), and persist the merged set back to `chrome.storage.local` — so switching backend URLs, or losing connectivity mid-session, doesn't lose local-only data.
 
@@ -729,7 +684,7 @@ Anvil/
 │       │   ├── api/                   → interfaces + aiService.ts + apiClient.ts
 │       │   ├── storage/               → chrome.storage.local-backed implementations
 │       │   └── index.ts               → service hub
-│       ├── store/                     → 11 Zustand domain stores
+│       ├── store/                     → 10 Zustand domain stores
 │       ├── types/index.ts             → shared domain types
 │       └── utils/                     → cn.ts, color.ts
 │
@@ -738,18 +693,17 @@ Anvil/
 │   ├── app/
 │   │   ├── main.py                    → app factory, router registration, CORS, lifespan
 │   │   ├── core/
-│   │   │   ├── config.py              → pydantic-settings, env-driven config
-│   │   │   └── security.py            → bcrypt hashing, JWT issue/verify
+│   │   │   └── config.py              → pydantic-settings, env-driven config
 │   │   ├── db/
 │   │   │   ├── database.py            → engine, session, init_db()
 │   │   │   └── models.py              → SQLAlchemy ORM schema
-│   │   ├── dependencies/auth.py       → get_current_user / get_optional_user
+│   │   ├── dependencies/__init__.py   → get_db, temporary persistence guard
 │   │   ├── routers/                   → one file per domain (see API Documentation)
 │   │   ├── schemas/                   → Pydantic request/response models
 │   │   └── services/
 │   │       ├── ai_service.py          → Gemini / OpenAI provider abstraction
 │   │       └── sm2_service.py         → SuperMemo SM-2 calculation
-│   └── tests/                         → pytest suite (auth, CRUD, AI 503s, health, modes)
+│   └── tests/                         → pytest suite (CRUD restrictions, AI 503s, health, modes)
 │
 ├── anvil-website/                      → marketing site (React + Vite + Tailwind)
 │   ├── package.json
@@ -772,11 +726,6 @@ No real values are included below — names only. Both `frontend/` and `backend/
 # Database
 DATABASE_URL=                 # postgresql+psycopg://... in production, or sqlite:///./anvil.db locally
 
-# Security
-SECRET_KEY=                   # override the insecure development default before deploying
-ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=1440
-
 # CORS
 CORS_ORIGINS=http://localhost:5173,http://localhost:3000
 
@@ -792,7 +741,7 @@ AI_MODEL=gemini-1.5-flash     # or an OpenAI-compatible model name
 
 The extension does not use build-time environment variables — the backend URL and any AI provider key (if the extension is configured to send one directly) are set at runtime through the Settings panel inside the side panel UI and persisted via `chrome.storage.local` (`anvil_api_config`), not through a `.env` file.
 
-Never commit real credentials, database URLs, or JWT secrets to source control or this document.
+Never commit real credentials, database URLs, or API keys to source control or this document.
 
 <br>
 
@@ -862,7 +811,7 @@ npm run dev
 
 **3. Connect the extension to the backend:**
 
-Open the ANVIL side panel → click the **Settings** gear → set **Backend API URL** to `http://localhost:8000` → Save. Without this step, the extension runs entirely on its offline fallbacks (`chrome.storage.local` + free public APIs) — no feature is blocked, but nothing is persisted to the SQL database or JWT-authenticated.
+Open the ANVIL side panel → click the **Settings** gear → set **Backend API URL** to `http://localhost:8000` → Save. Without this step, the extension runs entirely on its offline fallbacks (`chrome.storage.local` + free public APIs) — no feature is blocked.
 
 **4. (Optional) Run the marketing site:**
 
@@ -932,7 +881,7 @@ The repository has a short commit history (three commits), so there isn't a docu
 
 **Why CRXJS over a hand-rolled Webpack/Rollup extension config?** It lets the manifest be defined in TypeScript (`manifest.config.ts`) and reuses the same Vite dev server and HMR pipeline as a normal web app, rather than maintaining a separate extension-specific build pipeline.
 
-**Why Zustand over Redux/Context?** Ten independent, mostly-unrelated pieces of state (auth, mode, three mode-specific views, flashcards, bookmarks, notes, progress, theme) map naturally to ten small stores; Zustand's lack of boilerplate and provider nesting fits that better than a single global Redux store or a deep `Context` tree.
+**Why Zustand over Redux/Context?** Ten independent, mostly-unrelated pieces of state (mode, three mode-specific views, flashcards, bookmarks, notes, progress, theme, toast) map naturally to ten small stores; Zustand's lack of boilerplate and provider nesting fits that better than a single global Redux store or a deep `Context` tree.
 
 **Why Shadow DOM for the content script?** ANVIL's UI has to render correctly on top of arbitrary, unknown host-page CSS. A Shadow root gives style isolation in both directions without needing an `<iframe>` (which would complicate the selection-toolbar and hover-overlay interactions that need to read the host page's DOM).
 
@@ -955,12 +904,10 @@ cd backend
 pytest -v
 ```
 
-The suite (`test_health.py`, `test_auth.py`, `test_crud.py`, `test_ai.py`, `test_modes.py`) runs against an isolated SQLite database (`test_anvil.db`, created and torn down per session by `conftest.py`) with `AI_API_KEY` explicitly forced empty, and covers:
+The suite (`test_health.py`, `test_crud.py`, `test_ai.py`, `test_modes.py`) runs against an isolated SQLite database (`test_anvil.db`, created and torn down per session by `conftest.py`) with `AI_API_KEY` explicitly forced empty, and covers:
 - Health/status endpoints
-- Registration, login, and JWT-protected route access
-- CRUD for bookmarks, notes, annotations, and flashcards
-- SM-2 interval/ease-factor computation
-- Mode isolation (interview vs. exam resources not leaking into each other)
+- Temporary `503` restriction on user-scoped cloud persistence endpoints and removal of legacy auth routes
+- Mode isolation and privacy boundaries for curated library endpoints (`exam` vs `interview`)
 - The AI router's `503` behavior when unconfigured
 
 **Frontend — manual, per `frontend/TESTING.md`:**
@@ -1011,9 +958,8 @@ No `docs/screenshots/` directory (or equivalent) exists in this repository at th
 </details>
 
 <details>
-<summary><strong>05 · Settings / Account</strong></summary>
+<summary><strong>05 · Settings / Profile</strong></summary>
 
-`[Add screenshot: Auth modal]`
 `[Add screenshot: Backend URL / API settings]`
 
 </details>
@@ -1025,8 +971,7 @@ No `docs/screenshots/` directory (or equivalent) exists in this repository at th
 **Currently implemented:** everything described in [Features](#features) above, backed by real storage (`chrome.storage.local` and/or SQL) — none of it is placeholder or seeded demo data.
 
 **Planned / potential — not currently implemented:**
-- OAuth / social login
-- Refresh tokens and token revocation
+- New authentication architecture (to replace the removed legacy system)
 - Rate limiting and CSRF protection on the backend
 - Encryption at rest for the database
 - A shared SM-2 implementation (currently duplicated in TypeScript and Python)
@@ -1048,7 +993,6 @@ Building ANVIL involved more than three feature screens wired to a database:
 - Building two independent persistence paths (offline-first `chrome.storage.local` and a synced SQL backend) that merge rather than conflict
 - Implementing the same non-trivial algorithm (SuperMemo SM-2) twice, in two languages, and keeping them behaviorally identical
 - Deciding — and enforcing at the code level — where "no mock data" should be strict (the backend AI service) versus where a resilient fallback is the right call (the client-facing AI experience)
-- Structuring a FastAPI backend with a real dependency-injected auth system that supports both strict and optional authentication on the same routes
 - Writing an automated backend test suite that specifically verifies negative-path behavior (the AI service's `503` when unconfigured), not just happy-path CRUD
 
 <br>

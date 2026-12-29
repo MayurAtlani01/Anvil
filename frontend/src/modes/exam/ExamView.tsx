@@ -1,277 +1,422 @@
-import React, { useState, useEffect } from 'react';
-import { Search, BookOpen, Calculator, FileCheck, TrendingUp, Plus, ExternalLink } from 'lucide-react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import {
+  BookMarked,
+  ExternalLink,
+  FileCheck,
+  FileText,
+  Layers,
+  Sigma,
+  Sparkles,
+  Timer,
+} from 'lucide-react';
+import { resolveWebsiteUrl } from '@/config/endpoints';
+import { getAPIConfig } from '@/services/api/apiClient';
 import { useExamStore } from '@/store/useExamStore';
-import { useToastStore } from '@/store/useToastStore';
-import { QuestionCard } from '@/components/QuestionCard';
-import { DifficultySelector } from '@/components/DifficultySelector';
-import { Filters } from '@/components/Filters';
-import { Search as SearchInput } from '@/components/Search';
-import { EmptyState } from '@/components/EmptyState';
-import { BookmarkButton } from '@/components/BookmarkButton';
-import { cn } from '@/utils/cn';
+import { useThemeStore } from '@/store/useThemeStore';
+import { useBookmarksStore } from '@/store/useBookmarksStore';
+import { ExamSectionId, resolveExamSection } from '@/store/useModeStore';
+import { SyllabusTracker } from './syllabus/SyllabusTracker';
+import { FormulaSheet } from './formulas/FormulaSheet';
+import { PomodoroTimer } from './timer/PomodoroTimer';
+import { QuestionBankView } from './questions/QuestionBankView';
+import { RevisionNotesView } from './notes/RevisionNotesView';
+import { QuizzesView } from './quiz/QuizzesView';
+import './exam.css';
 
-export const ExamView: React.FC = () => {
+const PyqPatternExplorer = lazy(() =>
+  import('./pyq-explorer/PyqPatternExplorer').then((mod) => ({
+    default: mod.PyqPatternExplorer,
+  }))
+);
+
+interface ExamViewProps {
+  activeSection: ExamSectionId;
+  onSelectSection: (section: ExamSectionId) => void;
+  externalSearchQuery?: string;
+  isDark?: boolean;
+  accentColor?: string;
+}
+
+const SECTION_META: Record<
+  ExamSectionId,
+  {
+    title: string;
+    subtitle: string;
+    icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
+  }
+> = {
+  syllabus: {
+    title: 'Syllabus Tracker',
+    subtitle: 'Subjects, chapters & progress',
+    icon: BookMarked,
+  },
+  formulas: {
+    title: 'Formula Repository',
+    subtitle: 'Expressions, variables & recall',
+    icon: Sigma,
+  },
+  timer: {
+    title: 'Pomodoro Timer',
+    subtitle: 'Focused study sessions',
+    icon: Timer,
+  },
+  pyqs: {
+    title: 'Question Bank & PYQs',
+    subtitle: 'Saved questions & curated PYQs',
+    icon: FileText,
+  },
+  patterns: {
+    title: 'PYQ Pattern Explorer',
+    subtitle: 'Multi-PDF frequency, marks & trend analysis',
+    icon: Layers,
+  },
+  revision: {
+    title: 'Revision Notes',
+    subtitle: 'Structured AI & personal summaries',
+    icon: FileCheck,
+  },
+  quizzes: {
+    title: 'Practice Quizzes',
+    subtitle: 'AI quiz builder & attempt history',
+    icon: Sparkles,
+  },
+};
+
+function getContrastTextColor(hex: string): string {
+  try {
+    const cleanHex = hex.replace('#', '');
+    const r = parseInt(cleanHex.substring(0, 2), 16) || 0;
+    const g = parseInt(cleanHex.substring(2, 4), 16) || 0;
+    const b = parseInt(cleanHex.substring(4, 6), 16) || 0;
+    const yiq = (r * 299 + g * 587 + b * 114) / 1000;
+    return yiq >= 160 ? '#0D0F10' : '#FFFFFF';
+  } catch {
+    return '#FFFFFF';
+  }
+}
+
+export const ExamView: React.FC<ExamViewProps> = ({
+  activeSection,
+  onSelectSection,
+  externalSearchQuery,
+  isDark: isDarkProp,
+  accentColor: accentColorProp,
+}) => {
   const {
-    pyqs,
-    formulas,
-    revisionNotes,
-    subjects,
-    rankedTopics,
-    selectedSubject,
-    selectedDifficulty,
+    allPyqs,
+    allFormulas,
+    allRevisionNotes,
+    syllabusSubjects,
+    questionBank,
+    quizzes,
+    pendingCapture,
     searchQuery,
+    pomodoroState,
     loadExamData,
-    setSelectedSubject,
-    setSelectedDifficulty,
+    syncPomodoro,
+    consumePendingCapture,
+    redirectCaptureToRevisionNote,
+    clearPendingCapture,
     setSearchQuery,
-    solvePYQ,
   } = useExamStore();
 
-  const { addToast } = useToastStore();
-  const [activeTab, setActiveTab] = useState<'pyqs' | 'formulas' | 'revision' | 'radar'>('pyqs');
+  const themeStore = useThemeStore();
+  const loadBookmarks = useBookmarksStore((s) => s.loadBookmarks);
+
+  const isDark = isDarkProp !== undefined ? isDarkProp : themeStore.theme === 'dark';
+  const accentColor = accentColorProp || themeStore.accentColor;
+  const contrastText = getContrastTextColor(accentColor);
 
   useEffect(() => {
     loadExamData();
-  }, [loadExamData]);
+    loadBookmarks();
+    syncPomodoro();
+    consumePendingCapture();
+  }, [loadExamData, loadBookmarks, syncPomodoro, consumePendingCapture]);
+
+  // Keep primary navigation synchronized when webpage selection actions trigger
+  useEffect(() => {
+    if (!pendingCapture) return;
+    const targetSection = resolveExamSection(pendingCapture.action);
+    if (targetSection !== activeSection) {
+      onSelectSection(targetSection);
+    }
+  }, [pendingCapture, activeSection, onSelectSection]);
+
+  // Sync with SidePanelShell's shared Ctrl+K search bar when provided
+  useEffect(() => {
+    if (externalSearchQuery !== undefined && externalSearchQuery !== searchQuery) {
+      setSearchQuery(externalSearchQuery);
+    }
+  }, [externalSearchQuery, searchQuery, setSearchQuery]);
+
+  // Real-time sync strictly for Exam Mode storage keys
+  useEffect(() => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.onChanged) {
+      return;
+    }
+    const handleStorageChange = (changes: { [key: string]: chrome.storage.StorageChange }) => {
+      const keys = Object.keys(changes);
+      if (keys.includes('anvil_exam_pending_capture') && changes.anvil_exam_pending_capture?.newValue) {
+        consumePendingCapture();
+      }
+      if (keys.some((k) => k === 'anvil_exam_pomodoro_state' || k === 'anvil_exam_pomodoro_sessions')) {
+        syncPomodoro();
+      }
+      if (
+        keys.some(
+          (k) =>
+            k.startsWith('anvil_exam_') &&
+            !k.startsWith('anvil_exam_pomodoro_') &&
+            k !== 'anvil_exam_pending_capture'
+        )
+      ) {
+        loadExamData();
+      }
+    };
+    chrome.storage.onChanged.addListener(handleStorageChange);
+    return () => chrome.storage.onChanged.removeListener(handleStorageChange);
+  }, [loadExamData, syncPomodoro, consumePendingCapture]);
+
+  // The Studio is a section of the ANVIL website and uses the same ANVIL ID.
+  const [websiteUrl, setWebsiteUrl] = useState(() => resolveWebsiteUrl());
+  useEffect(() => {
+    getAPIConfig().then((config) => setWebsiteUrl(resolveWebsiteUrl(config)));
+  }, []);
+  const studioParams = new URLSearchParams({ section: activeSection === 'patterns' ? 'pyq-explorer' : 'studio' });
+  if (syllabusSubjects[0]?.name) studioParams.set('subject', syllabusSubjects[0].name);
+  const studioUrl = `${websiteUrl}/studio?${studioParams.toString()}`;
+
+  const meta = SECTION_META[activeSection];
+  const HeaderIcon = meta.icon;
+
+  const sectionCountLabel: string | null = (() => {
+    if (activeSection === 'syllabus') return `${syllabusSubjects.length} subjects`;
+    if (activeSection === 'formulas') return `${allFormulas.length} items`;
+    if (activeSection === 'pyqs') return `${questionBank.length + allPyqs.length} items`;
+    if (activeSection === 'revision') return `${allRevisionNotes.length} notes`;
+    if (activeSection === 'quizzes') return `${quizzes.length} quizzes`;
+    if (activeSection === 'timer') return pomodoroState.status === 'running' ? 'Running' : null;
+    return null;
+  })();
 
   return (
-    <div className="space-y-3.5 animate-fade-in text-zinc-900 dark:text-zinc-100">
-      {/* Search Input Bar */}
-      <SearchInput
-        value={searchQuery}
-        onChange={setSearchQuery}
-        placeholder="Search your questions, formulas, topics..."
-      />
-
-      {/* Main Sub Navigation */}
-      <Filters
-        options={[
-          { id: 'pyqs', label: 'Previous Year (PYQ)' },
-          { id: 'formulas', label: 'Formula Bank' },
-          { id: 'revision', label: 'Revision Notes' },
-          { id: 'radar', label: 'Exam Topic Radar' },
-        ]}
-        selectedId={activeTab}
-        onChange={(id) => setActiveTab(id as any)}
-      />
-
-      {/* Secondary Subject Filter Chips */}
-      {(activeTab === 'pyqs' || activeTab === 'formulas' || activeTab === 'revision') && subjects.length > 0 && (
-        <div className="flex items-center justify-between gap-2 pt-0.5">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
-            <button
-              onClick={() => setSelectedSubject('all')}
-              className={cn(
-                'px-2 py-0.5 text-2xs font-medium rounded-full transition-colors whitespace-nowrap',
-                selectedSubject === 'all'
-                  ? 'bg-brand-600 text-white font-bold'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
-              )}
-            >
-              All Subjects
-            </button>
-            {subjects.map((sub) => (
-              <button
-                key={sub}
-                onClick={() => setSelectedSubject(sub)}
-                className={cn(
-                  'px-2 py-0.5 text-2xs font-medium rounded-full transition-colors whitespace-nowrap',
-                  selectedSubject === sub
-                    ? 'bg-brand-600 text-white font-bold'
-                    : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
-                )}
-              >
-                {sub}
-              </button>
-            ))}
+    <div
+      className={`rounded-xl border p-3 flex flex-col flex-1 min-w-0 overflow-hidden ${
+        isDark ? 'bg-[#141619] border-[#24272C]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
+      }`}
+    >
+      {/* Focused Single-Section Heading (No secondary tab bar) */}
+      <div
+        className={`flex items-center justify-between gap-2 pb-2 mb-2 border-b shrink-0 ${
+          isDark ? 'border-[#24272C]' : 'border-[#E5E7EB]'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <div
+            className="w-6 h-6 rounded-lg flex items-center justify-center border shrink-0"
+            style={{
+              backgroundColor: `${accentColor}16`,
+              borderColor: `${accentColor}35`,
+              color: accentColor,
+            }}
+          >
+            <HeaderIcon className="w-3.5 h-3.5" />
           </div>
+          <div className="min-w-0">
+            <h2 className={`text-xs font-bold truncate ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+              {meta.title}
+            </h2>
+            <p className={`text-[10px] truncate ${isDark ? 'text-[#73767C]' : 'text-[#6B7280]'}`}>
+              {meta.subtitle}
+            </p>
+          </div>
+        </div>
 
-          {activeTab === 'pyqs' && (
-            <DifficultySelector
-              value={selectedDifficulty}
-              onChange={setSelectedDifficulty}
-              size="sm"
-            />
+        <div className="flex items-center gap-1.5 shrink-0">
+          {sectionCountLabel && (
+            <span
+              className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border shrink-0"
+              style={{
+                backgroundColor: `${accentColor}14`,
+                borderColor: `${accentColor}30`,
+                color: accentColor,
+              }}
+            >
+              {sectionCountLabel}
+            </span>
           )}
+          <a
+            href={studioUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open AI Exam Studio on the ANVIL website"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-semibold transition-colors ${
+              isDark
+                ? 'bg-[#1A1D22] border-[#2C3038] text-[#D1D5DB] hover:text-white hover:border-[#34D399]/50'
+                : 'bg-[#F9FAFB] border-[#E5E7EB] text-[#374151] hover:text-black'
+            }`}
+          >
+            <ExternalLink className="w-3 h-3" />
+            <span>Exam Studio</span>
+          </a>
+        </div>
+      </div>
+
+      {/* Standalone Search Input only when not driven by SidePanelShell */}
+      {externalSearchQuery === undefined && activeSection !== 'timer' && (
+        <div className="mb-2.5 shrink-0">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={`Search ${meta.title.toLowerCase()}...`}
+            className={`w-full px-3 py-1.5 rounded-lg border text-xs focus:outline-none ${
+              isDark
+                ? 'bg-[#17191C] border-[#292C30] text-[#F5F5F4] placeholder:text-[#73767C]'
+                : 'bg-white border-[#E5E7EB] text-[#111827] placeholder:text-[#9CA3AF]'
+            }`}
+          />
         </div>
       )}
 
-      {/* VIEW: PREVIOUS YEAR QUESTIONS (PYQS) */}
-      {activeTab === 'pyqs' && (
-        <div className="space-y-3">
-          {pyqs.length === 0 ? (
-            <EmptyState
-              icon={BookOpen}
-              title="No previous year questions in bank"
-              description="Your exam question bank is empty. Import or connect an exam repository to practice previous year questions."
-            />
-          ) : (
-            <div className="space-y-2.5">
-              {pyqs.map((q) => (
-                <QuestionCard
-                  key={q.id}
-                  question={q}
-                  onSolve={() => solvePYQ(q.id)}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      {/* Strictly Conditional Section Workspace — Renders ONLY Selected Section */}
+      <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
+        {activeSection === 'syllabus' && (
+          <SyllabusTracker
+            prefillCapture={
+              pendingCapture?.action === 'exam_add_syllabus'
+                ? {
+                    text: pendingCapture.text,
+                    url: pendingCapture.url,
+                    title: pendingCapture.title,
+                  }
+                : null
+            }
+            onConsumePrefill={clearPendingCapture}
+            searchQuery={searchQuery}
+            isDark={isDark}
+            accentColor={accentColor}
+            contrastText={contrastText}
+          />
+        )}
 
-      {/* VIEW: FORMULA REPOSITORY */}
-      {activeTab === 'formulas' && (
-        <div className="space-y-3">
-          {formulas.length === 0 ? (
-            <EmptyState
-              icon={Calculator}
-              title="No formulas saved yet"
-              description="Your formula bank is empty. Save formulas from web pages or connect a formula repository."
-            />
-          ) : (
-            <div className="space-y-2.5">
-              {formulas.map((f) => (
-                <div
-                  key={f.id}
-                  className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-subtle space-y-2.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span className="text-2xs px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-medium">
-                        {f.subject} • {f.topic}
-                      </span>
-                      <h4 className="text-xs font-bold text-zinc-900 dark:text-zinc-100 mt-1">
-                        {f.name}
-                      </h4>
-                    </div>
+        {activeSection === 'formulas' && (
+          <FormulaSheet
+            prefillCapture={
+              pendingCapture?.action === 'exam_add_formula'
+                ? {
+                    text: pendingCapture.text,
+                    url: pendingCapture.url,
+                    title: pendingCapture.title,
+                  }
+                : null
+            }
+            onConsumePrefill={clearPendingCapture}
+            onFallbackToNote={(capture) => {
+              redirectCaptureToRevisionNote(capture);
+            }}
+            isDark={isDark}
+            accentColor={accentColor}
+            contrastText={contrastText}
+          />
+        )}
 
-                    <div className="flex items-center gap-1">
-                      <BookmarkButton
-                        contentId={f.id}
-                        url={`anvil://exam/formula/${f.id}`}
-                        title={f.name}
-                        snippet={f.formula}
-                        contentType="formula"
-                        tags={[f.subject, f.topic]}
-                      />
-                    </div>
-                  </div>
+        {activeSection === 'timer' && (
+          <PomodoroTimer
+            prefillCapture={
+              pendingCapture?.action === 'exam_study_pomodoro'
+                ? {
+                    text: pendingCapture.text,
+                    url: pendingCapture.url,
+                    title: pendingCapture.title,
+                  }
+                : null
+            }
+            onConsumePrefill={clearPendingCapture}
+            isDark={isDark}
+            accentColor={accentColor}
+            contrastText={contrastText}
+          />
+        )}
 
-                  {/* Formula Box */}
-                  <div className="p-2.5 rounded bg-zinc-900 text-zinc-100 font-mono text-xs font-semibold text-center tracking-wide overflow-x-auto">
-                    <code>{f.formula}</code>
-                  </div>
+        {activeSection === 'pyqs' && (
+          <QuestionBankView
+            prefillCapture={
+              pendingCapture?.action === 'exam_save_question'
+                ? {
+                    text: pendingCapture.text,
+                    url: pendingCapture.url,
+                    title: pendingCapture.title,
+                  }
+                : null
+            }
+            onConsumePrefill={clearPendingCapture}
+            isDark={isDark}
+            accentColor={accentColor}
+            contrastText={contrastText}
+          />
+        )}
 
-                  <p className="text-2xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
-                    {f.explanation}
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* VIEW: QUICK REVISION NOTES */}
-      {activeTab === 'revision' && (
-        <div className="space-y-3">
-          {revisionNotes.length === 0 ? (
-            <EmptyState
-              icon={FileCheck}
-              title="No revision notes in repository"
-              description="Connect a revision notes feed or create personal study notes in Reading Mode."
-            />
-          ) : (
-            <div className="space-y-2.5">
-              {revisionNotes.map((note) => (
-                <div
-                  key={note.id}
-                  className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-subtle space-y-2.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span className="text-2xs px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-medium">
-                        {note.subject} • {note.topic}
-                      </span>
-                      <h4 className="text-xs font-bold text-zinc-900 dark:text-zinc-100 mt-1">
-                        {note.title}
-                      </h4>
-                    </div>
-
-                    <BookmarkButton
-                      contentId={note.id}
-                      url={`anvil://exam/revision/${note.id}`}
-                      title={note.title}
-                      snippet={note.summary}
-                      contentType="note"
-                      tags={[note.subject, note.topic]}
-                    />
-                  </div>
-
-                  <p className="text-2xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
-                    {note.summary}
-                  </p>
-
-                  <ul className="space-y-1.5 pl-3 border-l-2 border-brand-500 my-2 text-2xs text-zinc-700 dark:text-zinc-300">
-                    {note.keyPoints.map((pt, i) => (
-                      <li key={i}>{pt}</li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* VIEW: TOP EXAM TOPICS RADAR */}
-      {activeTab === 'radar' && (
-        <div className="space-y-3">
-          {rankedTopics.length === 0 ? (
-            <EmptyState
-              icon={TrendingUp}
-              title="No topic frequency data"
-              description="Topic radar statistics will generate automatically once questions are added to your exam library."
-            />
-          ) : (
-            <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-subtle space-y-3">
-              <div className="flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-brand-500" />
-                <div>
-                  <h4 className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                    High-Yield Exam Topics
-                  </h4>
-                  <p className="text-2xs text-zinc-500 dark:text-zinc-400">
-                    Ranked by question recurrence frequency.
-                  </p>
-                </div>
+        {activeSection === 'patterns' && (
+          <Suspense
+            fallback={
+              <div
+                className={`p-4 rounded-xl border text-center text-xs ${
+                  isDark
+                    ? 'bg-[#111315] border-[#292C30] text-[#A7A9AD]'
+                    : 'bg-[#F9FAFB] border-[#E5E7EB] text-[#6B7280]'
+                }`}
+              >
+                Loading PYQ Pattern Explorer...
               </div>
+            }
+          >
+            <PyqPatternExplorer
+              searchQuery={searchQuery}
+              isDark={isDark}
+              accentColor={accentColor}
+              contrastText={contrastText}
+            />
+          </Suspense>
+        )}
 
-              <div className="space-y-2.5 pt-1">
-                {rankedTopics.map((item, i) => (
-                  <div key={i} className="space-y-1">
-                    <div className="flex items-center justify-between text-2xs">
-                      <span className="font-semibold text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5">
-                        <span className="font-mono text-brand-600 font-bold">#{i + 1}</span>
-                        {item.topic}
-                      </span>
-                      <span className="text-zinc-400 font-mono">
-                        {item.count} Questions ({item.weight}%)
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-brand-500 rounded-full transition-all duration-300"
-                        style={{ width: `${item.weight}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+        {activeSection === 'revision' && (
+          <RevisionNotesView
+            prefillCapture={
+              pendingCapture?.action === 'exam_revision_note'
+                ? {
+                    text: pendingCapture.text,
+                    url: pendingCapture.url,
+                    title: pendingCapture.title,
+                  }
+                : null
+            }
+            onConsumePrefill={clearPendingCapture}
+            isDark={isDark}
+            accentColor={accentColor}
+            contrastText={contrastText}
+          />
+        )}
+
+        {activeSection === 'quizzes' && (
+          <QuizzesView
+            prefillCapture={
+              pendingCapture?.action === 'exam_quiz'
+                ? {
+                    text: pendingCapture.text,
+                    url: pendingCapture.url,
+                    title: pendingCapture.title,
+                  }
+                : null
+            }
+            onConsumePrefill={clearPendingCapture}
+            isDark={isDark}
+            accentColor={accentColor}
+            contrastText={contrastText}
+          />
+        )}
+      </div>
     </div>
   );
 };

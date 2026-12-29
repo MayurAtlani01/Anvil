@@ -20,6 +20,11 @@ Robust, high-performance, and beginner-readable backend powering the **Anvil Chr
   - 15-minute JWT access tokens and rotating, single-use refresh tokens with reuse detection.
   - One ANVIL ID for the website and the extension, connected with Authorization Code + PKCE.
   - Optional auth support so extension users can operate in guest mode or synced account mode.
+- **AI Exam Studio** (`/api/studio`): subjects, PDF resources, mock exams, timed attempts, handwritten answer
+  sheets, AI evaluation with review, and analytics. It uses the same ANVIL ID; a personal workspace is created
+  the first time someone opens it.
+- **Reliability**: rate limits, AI quotas, idempotent requests, background jobs, `/health/live`, `/health/ready`
+  and `/metrics`. See `HARDENING_RUNBOOK.md`.
 - **AI Abstraction**: Clean provider interface (`gemini` / `openai`). When an external API key is unconfigured, endpoints return a clean HTTP 503 rather than fake/mock data.
 - **Zero Mock Data Policy**: Empty database states return empty arrays (`[]`), adhering strictly to real persistent application state.
 
@@ -70,7 +75,7 @@ Then apply the migrations, now and after every update that adds one:
 python -m alembic upgrade head
 ```
 
-The server never creates or changes tables itself. If the schema is behind the code, it logs an error at
+The server never changes an existing database itself; it only sets up an empty local SQLite file. If the schema is behind the code, it logs an error at
 startup and `/health/ready` returns 503. Validate migrations on a Neon branch before production by pointing
 `DIRECT_DATABASE_URL` at that branch.
 
@@ -112,6 +117,7 @@ The test suite validates:
 - Full CRUD for bookmarks, notes, annotations, and flashcards
 - SM-2 spaced repetition interval computation
 - Mode isolation (ensuring exam resources never mix with interview resources)
+- AI Exam Studio, quotas, idempotency, jobs and rate limits (`tests/studio`)
 - Clean HTTP 503 handling when AI keys are unconfigured (Zero mock data)
 
 ---

@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from typing import Optional
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
@@ -16,22 +15,17 @@ from app.schemas.progress import (
 router = APIRouter(prefix="/api/progress", tags=["Progress & Analytics"])
 
 
-@router.get("/stats", response_model=ProgressStatsResponse)
-def get_progress_stats(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """Aggregate real study analytics across Reading, Exam, and Interview modes."""
-    query = db.query(ProgressEntry).filter(ProgressEntry.user_id == current_user.id)
+def compute_progress_stats_for_user(db: Session, user_id: str) -> ProgressStatsResponse:
+    """Aggregate one user's study analytics, summing exact seconds before rounding to minutes."""
+    query = db.query(ProgressEntry).filter(ProgressEntry.user_id == user_id)
 
     entries = query.order_by(ProgressEntry.date.desc()).all()
 
-    # Flashcards due today
     now = datetime.now(timezone.utc)
-    fc_query = db.query(Flashcard).filter(Flashcard.user_id == current_user.id)
+    fc_query = db.query(Flashcard).filter(Flashcard.user_id == user_id)
     cards_due_today = fc_query.filter(Flashcard.next_review_date <= now).count()
 
-    total_study_time_min = 0
+    total_duration_sec = 0
     cards_reviewed = 0
     questions_solved = 0
     interviews_completed = 0
@@ -39,8 +33,8 @@ def get_progress_stats(
     topic_map = {}
 
     for e in entries:
-        if e.duration_sec:
-            total_study_time_min += round(e.duration_sec / 60)
+        if e.duration_sec and e.duration_sec > 0:
+            total_duration_sec += int(e.duration_sec)
 
         if e.activity_type == "flashcard_reviewed":
             cards_reviewed += 1
@@ -63,6 +57,8 @@ def get_progress_stats(
                 if e.score and e.score >= 70:
                     topic_map[topic]["correct"] += 1
 
+    total_study_time_min = round(total_duration_sec / 60) if total_duration_sec > 0 else 0
+
     # Calculate streak days from activity dates
     streak_days = 0
     last_active_str = ""
@@ -71,8 +67,7 @@ def get_progress_stats(
         last_active_str = last_active.isoformat()
         dates = sorted(list({e.date.date() for e in entries}), reverse=True)
         today = datetime.now(timezone.utc).date()
-        
-        # Check if active today or yesterday to maintain streak
+
         if dates and (dates[0] == today or (today - dates[0]).days == 1):
             streak_days = 1
             curr = dates[0]
@@ -110,6 +105,15 @@ def get_progress_stats(
         recentActivity=recent,
         topicPerformance=topic_performance,
     )
+
+
+@router.get("/stats", response_model=ProgressStatsResponse)
+def get_progress_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Aggregate real study analytics across Reading, Exam, and Interview modes."""
+    return compute_progress_stats_for_user(db, current_user.id)
 
 
 @router.post("/activity", response_model=ProgressEntryResponse, status_code=status.HTTP_201_CREATED)

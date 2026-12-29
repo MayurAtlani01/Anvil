@@ -3,6 +3,8 @@
  * Backs user-generated application data with chrome.storage.local
  */
 
+import { isStorageQuotaError } from '@/utils/sprint4Helpers';
+
 const memoryStore = new Map<string, string>();
 
 function isStorageAvailable(): boolean {
@@ -79,29 +81,37 @@ export const storage = {
 
   async set<T>(key: string, value: T): Promise<void> {
     if (isStorageAvailable()) {
-      try {
-        await new Promise<void>((resolve) => {
+      await new Promise<void>((resolve, reject) => {
+        try {
           chrome.storage.local.set({ [key]: value }, () => {
             try {
-              if (chrome.runtime?.lastError) {
-                console.warn(`[Anvil Storage] Error setting ${key}:`, chrome.runtime.lastError);
+              const lastErr = chrome.runtime?.lastError?.message;
+              if (lastErr) {
+                console.warn(`[Anvil Storage] Error setting ${key}:`, lastErr);
+                if (isStorageQuotaError(lastErr)) {
+                  reject(new Error(`Storage quota exceeded while saving "${key}": ${lastErr}`));
+                  return;
+                }
               }
             } catch {
               // Context invalidated during callback
             }
             resolve();
           });
-        });
-      } catch (err) {
-        console.debug(`[Anvil Storage] Extension context invalidated or storage error on set ${key}:`, err);
-      }
+        } catch (err) {
+          console.debug(`[Anvil Storage] Extension context invalidated or storage error on set ${key}:`, err);
+          resolve();
+        }
+      });
     }
 
     // Web / local fallback
     try {
       getLocalStorage()?.setItem(`anvil_${key}`, JSON.stringify(value));
-    } catch {
-      // ignore
+    } catch (err: any) {
+      if (isStorageQuotaError(err?.name) || isStorageQuotaError(err?.message)) {
+        throw new Error(`Browser local storage quota exceeded while saving "${key}".`);
+      }
     }
 
     memoryStore.set(key, JSON.stringify(value));

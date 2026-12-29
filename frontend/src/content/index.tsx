@@ -4,6 +4,7 @@ import { ReadingContextualPopup, PopupSubView } from './ReadingContextualPopup';
 import { ReadingCollapsedRail, CollapsedFeatureId } from './ReadingCollapsedRail';
 import { InterviewCollapsedRail, InterviewFeatureId } from './InterviewCollapsedRail';
 import { ExamCollapsedRail, ExamFeatureId } from './ExamCollapsedRail';
+import { ExamSelectionManager } from './ExamSelectionManager';
 import { FloatingAudioPlayer } from './FloatingAudioPlayer';
 import { FloatingFlashcardCreator } from './FloatingFlashcardCreator';
 import { FloatingInterviewCard } from './FloatingInterviewCard';
@@ -12,6 +13,8 @@ import { ModeSwitchToast, ActiveMode } from './ModeSwitchToast';
 import { onRuntimeMessage } from '@/messaging/helpers';
 import { annotationsService } from '@/services';
 import { getAccentStyles, getAccentSurface } from '@/utils/color';
+import { createContentMountController } from '@/utils/mv3Lifecycle';
+import { HIGHLIGHT_COLOR_BG_MAP } from '@/utils/sprint4Helpers';
 import contentStyles from './content.css?inline';
 import { pageUrl } from '@/config/pageUrl';
 
@@ -99,6 +102,7 @@ function ContentApp() {
   // Audio / Speech Synthesis state
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const [speechRate, setSpeechRate] = useState<number>(1.0);
+  const speechRateRef = useRef<number>(1.0);
   const currentUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
 
   // Flashcard Modal state
@@ -183,8 +187,9 @@ function ContentApp() {
     restoreHighlights();
 
     // Storage change listener for instant cross-surface synchronization
+    let handleStorageChange: ((changes: { [key: string]: chrome.storage.StorageChange }) => void) | null = null;
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
-      const handleStorageChange = (changes: { [key: string]: chrome.storage.StorageChange }) => {
+      handleStorageChange = (changes: { [key: string]: chrome.storage.StorageChange }) => {
         if (changes.anvil_mode !== undefined) {
           const newM = changes.anvil_mode.newValue as ActiveMode;
           if (newM) {
@@ -286,7 +291,15 @@ function ContentApp() {
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      if (handleStorageChange && typeof chrome !== 'undefined' && chrome.storage?.onChanged?.removeListener) {
+        chrome.storage.onChanged.removeListener(handleStorageChange);
+      }
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   // Teardown reading interaction overlays & speech when Reading Focus is OFF or mode is not reading
@@ -462,9 +475,8 @@ function ContentApp() {
   // Visual Highlight Helper
   const applyVisualHighlight = (text: string, color: string = 'yellow', customRange?: Range) => {
     const colorBgMap: Record<string, string> = {
+      ...HIGHLIGHT_COLOR_BG_MAP,
       yellow: getAccentSurface(accentColor, 0.28),
-      green: 'rgba(53, 214, 162, 0.28)',
-      blue: 'rgba(155, 124, 255, 0.28)',
     };
 
     const bgColor = colorBgMap[color] || colorBgMap.yellow;
@@ -514,14 +526,15 @@ function ContentApp() {
 
 
   // Speech / TTS Handlers
-  const handleStartSpeech = (textToSpeak?: string) => {
+  const handleStartSpeech = (textToSpeak?: string, overrideRate?: number) => {
     const text = textToSpeak || document.body.innerText.substring(0, 3000);
     if (!text || !text.trim()) return;
 
+    const activeRate = overrideRate ?? speechRateRef.current;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.rate = speechRate;
+      u.rate = activeRate;
       u.onend = () => setIsSpeaking(false);
       u.onerror = () => setIsSpeaking(false);
       currentUtteranceRef.current = u;
@@ -554,9 +567,10 @@ function ContentApp() {
   };
 
   const handleSpeedChange = (rate: number) => {
+    speechRateRef.current = rate;
     setSpeechRate(rate);
     if (isSpeaking && currentUtteranceRef.current) {
-      handleStartSpeech(currentUtteranceRef.current.text);
+      handleStartSpeech(currentUtteranceRef.current.text, rate);
     }
   };
 
@@ -647,19 +661,19 @@ function ContentApp() {
     }
   };
 
-  const handleToggleDashboard = (targetMode: 'reading' | 'interview' | 'exam') => {
-    console.log(`[Anvil] Toggle side panel clicked in content script for mode: ${targetMode}, current isSidePanelOpen: ${isSidePanelOpen}`);
+  const handleToggleDashboard = (targetMode: 'reading' | 'interview' | 'exam', subView?: string) => {
+    console.log(`[Anvil] Toggle side panel clicked in content script for mode: ${targetMode}, subView: ${subView || 'default'}, current isSidePanelOpen: ${isSidePanelOpen}`);
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      chrome.runtime.sendMessage({ type: 'TOGGLE_SIDE_PANEL', mode: targetMode }, (res) => {
+      chrome.runtime.sendMessage({ type: 'TOGGLE_SIDE_PANEL', mode: targetMode, subView }, (res) => {
         console.log('[Anvil] Background response for TOGGLE_SIDE_PANEL:', res);
       });
     }
   };
 
-  const handleExpandDashboard = (targetMode: 'reading' | 'interview' | 'exam') => {
-    console.log(`[Anvil] Expand button clicked in content script for mode: ${targetMode}, sending OPEN_SIDE_PANEL`);
+  const handleExpandDashboard = (targetMode: 'reading' | 'interview' | 'exam', subView?: string) => {
+    console.log(`[Anvil] Expand button clicked in content script for mode: ${targetMode}, subView: ${subView || 'default'}, sending OPEN_SIDE_PANEL`);
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL', mode: targetMode }, (res) => {
+      chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL', mode: targetMode, subView }, (res) => {
         console.log('[Anvil] Background response for OPEN_SIDE_PANEL:', res);
       });
     }
@@ -751,7 +765,7 @@ function ContentApp() {
           <InterviewCollapsedRail
             activeFeature={activeInterviewFeature}
             onToggleFeature={handleToggleInterviewFeature}
-            onExpandDashboard={() => handleToggleDashboard('interview')}
+            onExpandDashboard={() => handleToggleDashboard('interview', activeInterviewFeature || undefined)}
             isSidePanelOpen={isSidePanelOpen}
             onCycleMode={handleCycleMode}
             nextModeName={MODE_DISPLAY_NAMES[NEXT_MODE_MAP['interview']]}
@@ -762,7 +776,7 @@ function ContentApp() {
             <FloatingInterviewCard
               feature={activeInterviewFeature}
               onClose={() => setActiveInterviewFeature(null)}
-              onExpandToSidePanel={() => handleExpandDashboard('interview')}
+              onExpandToSidePanel={() => handleExpandDashboard('interview', activeInterviewFeature)}
             />
           )}
         </>
@@ -776,18 +790,20 @@ function ContentApp() {
           <ExamCollapsedRail
             activeFeature={activeExamFeature}
             onToggleFeature={handleToggleExamFeature}
-            onExpandDashboard={() => handleToggleDashboard('exam')}
+            onExpandDashboard={() => handleToggleDashboard('exam', activeExamFeature || undefined)}
             isSidePanelOpen={isSidePanelOpen}
             onCycleMode={handleCycleMode}
             nextModeName={MODE_DISPLAY_NAMES[NEXT_MODE_MAP['exam']]}
             accentColor={accentColor}
           />
 
+          <ExamSelectionManager accentColor={accentColor} />
+
           {activeExamFeature && (
             <FloatingExamCard
               feature={activeExamFeature}
               onClose={() => setActiveExamFeature(null)}
-              onExpandToSidePanel={() => handleExpandDashboard('exam')}
+              onExpandToSidePanel={() => handleExpandDashboard('exam', activeExamFeature)}
             />
           )}
         </>
@@ -808,25 +824,37 @@ function ContentApp() {
   );
 }
 
-// Mount Shadow DOM container
+const contentMountController = createContentMountController();
+let domListenersAttached = false;
+let bodyWaitObserver: MutationObserver | null = null;
+
+// Mount Shadow DOM container cleanly without leaking duplicate React roots or observers
 function initContentScript() {
+  if (bodyWaitObserver) {
+    bodyWaitObserver.disconnect();
+    bodyWaitObserver = null;
+  }
+
   const existingHost = document.getElementById(SHADOW_HOST_ID);
   if (existingHost) {
+    contentMountController.unmountAll();
     existingHost.remove();
   }
 
   if (!document.body) {
-    if (document.readyState === 'loading') {
+    if (!domListenersAttached && document.readyState === 'loading') {
+      domListenersAttached = true;
       document.addEventListener('DOMContentLoaded', initContentScript, { once: true });
     }
-    const observer = new MutationObserver(() => {
-      if (document.body) {
-        observer.disconnect();
-        initContentScript();
-      }
-    });
-    if (document.documentElement) {
-      observer.observe(document.documentElement, { childList: true });
+    if (document.documentElement && !bodyWaitObserver) {
+      bodyWaitObserver = new MutationObserver(() => {
+        if (document.body) {
+          bodyWaitObserver?.disconnect();
+          bodyWaitObserver = null;
+          initContentScript();
+        }
+      });
+      bodyWaitObserver.observe(document.documentElement, { childList: true });
     }
     return;
   }
@@ -846,12 +874,20 @@ function initContentScript() {
   appRoot.id = 'anvil-content-app-root';
   shadowRoot.appendChild(appRoot);
 
-  ReactDOM.createRoot(appRoot).render(<ContentApp />);
+  const reactRoot = ReactDOM.createRoot(appRoot);
+  reactRoot.render(<ContentApp />);
+  contentMountController.mount({
+    unmount: () => reactRoot.unmount(),
+  });
   console.log('[Anvil Content] Successfully mounted Reading Mode to document.body');
 }
 
-// Execute immediately
-initContentScript();
-if (document.readyState === 'loading') {
+// Execute once cleanly without double-mounting on DOMContentLoaded
+if (document.body) {
+  initContentScript();
+} else if (document.readyState === 'loading') {
+  domListenersAttached = true;
   document.addEventListener('DOMContentLoaded', initContentScript, { once: true });
+} else {
+  initContentScript();
 }

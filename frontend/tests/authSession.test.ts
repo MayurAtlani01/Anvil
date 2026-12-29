@@ -4,6 +4,7 @@ import { AnvilProfile, AuthSessionDeps, createAuthSession, isPublicRoute } from 
 import type { AccessRecord, RefreshRecord } from '@/background/tokenVault';
 import { resolveWebsiteUrl } from '@/config/endpoints';
 import { pageUrl } from '@/config/pageUrl';
+import { toUpload } from '@/services/api/apiClient';
 
 const BACKEND = 'http://127.0.0.1:8000';
 const REDIRECT = `https://${'a'.repeat(32)}.chromiumapp.org/anvil-auth`;
@@ -101,6 +102,26 @@ describe('API requests', () => {
     expect(await build().request('/api/notes')).toMatchObject({ reason: 'signed_out' });
     await build().request('/api/exam/pyqs');
     expect(calls.every((c) => !c.auth)).toBe(true);
+  });
+
+  it('sends an uploaded file as a form, byte for byte', async () => {
+    const bytes = Uint8Array.from({ length: 70_000 }, (_, i) => i % 256);
+    const upload = await toUpload(new File([bytes], 'paper.pdf', { type: 'application/pdf' }), { targetRole: 'Dev' });
+    await build().request('/api/interview/resume/upload', { method: 'POST', upload });
+    const form = calls[0].init.body as FormData;
+    const file = form.get('file') as File;
+    expect([file.name, file.type, form.get('targetRole')]).toEqual(['paper.pdf', 'application/pdf', 'Dev']);
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes);
+    expect(calls[0].auth).toBe('Bearer access-0');
+    expect((calls[0].init.headers as Record<string, string>)['Content-Type']).toBeUndefined();
+  });
+
+  it('allows the exam AI helpers when signed out', async () => {
+    refresh = access = null;
+    for (const path of ['revision-notes/generate', 'quiz/generate', 'pyq-patterns/analyze', 'pyq-patterns/extract-pdf?source_doc_id=1']) {
+      expect((await build().request(`/api/exam/${path}`, { method: 'POST', body: '{}' })).success).toBe(true);
+    }
+    expect((await build().request('/api/exam/revision-notes', { method: 'POST', body: '{}' })).success).toBe(false);
   });
 
   it('sends a failed write only once', async () => {

@@ -3,18 +3,22 @@ import {
   FileText,
   Sigma,
   ScrollText,
-  Search,
-  BarChart2,
-  PieChart,
-  Bookmark,
+  BookMarked,
+  Timer,
+  Sparkles,
+  Layers,
   ArrowRight,
   ArrowLeft,
 } from 'lucide-react';
 
 export type ExamFeatureId =
-  | 'pyqs'
+  | 'syllabus'
   | 'formulas'
+  | 'timer'
+  | 'pyqs'
+  | 'patterns'
   | 'revision'
+  | 'quizzes'
   | 'search'
   | 'frequent'
   | 'progress'
@@ -29,46 +33,46 @@ interface FeatureItem {
 
 const FEATURES: FeatureItem[] = [
   {
-    id: 'pyqs',
-    label: 'Previous Year Questions',
-    subtitle: 'Solve & review PYQs',
-    icon: FileText,
+    id: 'syllabus',
+    label: 'Syllabus Tracker',
+    subtitle: 'Subjects, chapters & progress',
+    icon: BookMarked,
   },
   {
     id: 'formulas',
     label: 'Formula Repository',
-    subtitle: 'Equations & derivations',
+    subtitle: 'Equations, variables & recall',
     icon: Sigma,
   },
   {
+    id: 'timer',
+    label: 'Pomodoro Timer',
+    subtitle: 'Focused study sessions',
+    icon: Timer,
+  },
+  {
+    id: 'pyqs',
+    label: 'Question Bank & PYQs',
+    subtitle: 'Saved questions & PYQs',
+    icon: FileText,
+  },
+  {
+    id: 'patterns',
+    label: 'PYQ Pattern Explorer',
+    subtitle: 'Multi-PDF topic & year trends',
+    icon: Layers,
+  },
+  {
     id: 'revision',
-    label: 'Quick Revision Notes',
-    subtitle: 'High-yield study notes',
+    label: 'Revision Notes',
+    subtitle: 'Structured study summaries',
     icon: ScrollText,
   },
   {
-    id: 'search',
-    label: 'Search',
-    subtitle: 'Search questions & formulas',
-    icon: Search,
-  },
-  {
-    id: 'frequent',
-    label: 'Frequently Asked',
-    subtitle: 'High-yield topic radar',
-    icon: BarChart2,
-  },
-  {
-    id: 'progress',
-    label: 'Progress Chart',
-    subtitle: 'Track completion & mastery',
-    icon: PieChart,
-  },
-  {
-    id: 'bookmarks',
-    label: 'Bookmarks',
-    subtitle: 'Saved exam questions',
-    icon: Bookmark,
+    id: 'quizzes',
+    label: 'Practice Quizzes',
+    subtitle: 'AI quiz & attempt history',
+    icon: Sparkles,
   },
 ];
 

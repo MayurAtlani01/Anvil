@@ -2,6 +2,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.core.url_utils import clean_saved_url
 from app.db.database import get_db
 from app.db.models import Bookmark, User
 from app.dependencies.auth import get_current_user
@@ -68,8 +69,13 @@ def check_bookmark(
     """Check if a given URL or contentId is already bookmarked."""
     query = db.query(Bookmark).filter(Bookmark.user_id == current_user.id)
 
+    urls = {target}
+    try:
+        urls.add(clean_saved_url(target, allow_internal=True))
+    except ValueError:
+        pass  # `target` is a content ID
     exists = query.filter(
-        (Bookmark.content_id == target) | (Bookmark.url == target)
+        (Bookmark.content_id == target) | (Bookmark.url.in_(sorted(urls)))
     ).first() is not None
 
     return {"isBookmarked": exists}

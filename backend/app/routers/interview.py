@@ -1,9 +1,13 @@
 import base64
 from datetime import datetime, timezone
-import json
-import re
-from typing import Any, Dict, List, Optional
+import io
+import os
+from typing import Any, Dict, List, Optional, Tuple
+import xml.etree.ElementTree as ET
+import zipfile
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -27,6 +31,33 @@ from app.services.ai_service import ai_service
 
 router = APIRouter(prefix="/api/interview", tags=["Interview Mode"])
 
+ALLOWED_RESUME_EXTENSIONS = {".pdf", ".txt", ".md", ".docx"}
+MAX_RESUME_BYTES = 10 * 1024 * 1024
+
+ROUND_ALIAS_MAP = {
+    "round-dsa": ("round-dsa", "dsa"),
+    "dsa": ("round-dsa", "dsa"),
+    "round-system-design": ("round-system_design", "system_design"),
+    "round-system_design": ("round-system_design", "system_design"),
+    "system-design": ("round-system_design", "system_design"),
+    "system_design": ("round-system_design", "system_design"),
+    "round-tech-depth": ("round-technical", "technical"),
+    "round-technical": ("round-technical", "technical"),
+    "technical": ("round-technical", "technical"),
+    "round-behavioral": ("round-hr", "hr"),
+    "round-hr": ("round-hr", "hr"),
+    "hr": ("round-hr", "hr"),
+}
+
+
+def normalize_round_identifier(round_id: str) -> Tuple[str, str]:
+    """Resolve frontend/backend round IDs or category slugs to canonical (round_id, category)."""
+    key = (round_id or "").strip().lower()
+    if key in ROUND_ALIAS_MAP:
+        return ROUND_ALIAS_MAP[key]
+    cat = key.replace("round-", "", 1).replace("-", "_") or "dsa"
+    return (f"round-{cat}", cat)
+
 
 def _visible_questions(query, current_user: Optional[User]):
     """Interview questions the caller may see: curated ones (no owner) and their own."""
@@ -48,17 +79,79 @@ def _owned_question(db: Session, id: str, current_user: User) -> Question:
 
 
 async def extract_text_from_upload(file: UploadFile) -> str:
-    """Extract readable text from uploaded file using standard library without external dependencies."""
+    """Extract readable text from validated PDF, DOCX, TXT, or MD resume uploads."""
+    raw_name = os.path.basename(file.filename or "")
+    ext = os.path.splitext(raw_name)[1].lower()
+    if ext not in ALLOWED_RESUME_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported resume format '{ext or 'unknown'}'. Upload PDF, DOCX, TXT, or MD.",
+        )
+
     content_bytes = await file.read()
-    try:
-        return content_bytes.decode("utf-8")
-    except UnicodeDecodeError:
+    if not content_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Uploaded resume file is empty.",
+        )
+    if len(content_bytes) > MAX_RESUME_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Resume file exceeds maximum 10 MB limit.",
+        )
+
+    extracted = ""
+    if ext == ".pdf":
         try:
-            return content_bytes.decode("latin-1")
-        except Exception:
-            strings = re.findall(rb"[\x20-\x7E\s]{4,}", content_bytes)
-            extracted = "\n".join(s.decode("latin-1", errors="ignore") for s in strings)
-            return extracted if extracted else f"[File: {file.filename}]"
+            reader = PdfReader(io.BytesIO(content_bytes))
+            if reader.is_encrypted:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Encrypted or password-protected PDF resumes cannot be parsed.",
+                )
+            pages = [(page.extract_text() or "").strip() for page in reader.pages]
+            extracted = "\n\n".join(p for p in pages if p)
+        except HTTPException:
+            raise
+        except (PdfReadError, Exception) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Malformed or unreadable PDF resume.",
+            ) from exc
+    elif ext == ".docx":
+        try:
+            with zipfile.ZipFile(io.BytesIO(content_bytes)) as zf:
+                xml_bytes = zf.read("word/document.xml")
+            root = ET.fromstring(xml_bytes)
+            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+            paragraphs = []
+            for p_el in root.findall(".//w:p", ns):
+                runs = [t_el.text for t_el in p_el.findall(".//w:t", ns) if t_el.text]
+                line = "".join(runs).strip()
+                if line:
+                    paragraphs.append(line)
+            extracted = "\n".join(paragraphs)
+        except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Malformed or unreadable DOCX resume.",
+            ) from exc
+    else:
+        try:
+            extracted = content_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Plaintext resume must be valid UTF-8 encoded text.",
+            ) from exc
+
+    cleaned = extracted.strip()
+    if len(cleaned) < 5:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="No readable resume text found (file may be image-only or blank).",
+        )
+    return cleaned
 
 
 # ==========================================
@@ -85,7 +178,7 @@ async def generate_questions_from_input(
     created_questions: List[Question] = []
     for q_data in raw_questions:
         q = Question(
-            user_id=current_user.id if current_user else None,
+            user_id=current_user.id,
             title=q_data.get("title", "Technical Interview Question"),
             prompt=q_data.get("prompt", ""),
             description=q_data.get("description"),
@@ -156,7 +249,7 @@ def get_interview_questions(
 
     cat = category
     if not cat and roundId:
-        cat = roundId.removeprefix("round-").replace("-", "_")
+        _, cat = normalize_round_identifier(roundId)
 
     if cat and cat.lower() != "all":
         query = query.filter(Question.category.ilike(cat.strip()))
@@ -183,7 +276,7 @@ def create_interview_question(
 ):
     """Add a custom question to Interview Mode."""
     q = Question(
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
         title=q_in.title,
         prompt=q_in.prompt,
         description=q_in.description,
@@ -299,7 +392,7 @@ async def start_interview_session(
     """
     category = body.category or "technical"
     if body.roundId and not body.category:
-        category = body.roundId.removeprefix("round-").replace("-", "_")
+        _, category = normalize_round_identifier(body.roundId)
 
     # 1. If explicit question IDs provided, load them
     if body.questionIds:
@@ -331,7 +424,7 @@ async def start_interview_session(
             questions = []
             for item in raw:
                 gen_q = Question(
-                    user_id=current_user.id if current_user else None,
+                    user_id=current_user.id,
                     title=item.get("title", "Generated Question"),
                     prompt=item.get("prompt", ""),
                     mode="interview",
@@ -369,7 +462,7 @@ async def start_interview_session(
     title = body.title or f"{category.replace('_', ' ').title()} Session"
 
     session = InterviewSession(
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
         round_id=category,
         round_title=title,
         status="in_progress",
@@ -529,7 +622,7 @@ def finish_interview_session(
 
     # Record progress activity
     progress = ProgressEntry(
-        user_id=current_user.id if current_user else session.user_id,
+        user_id=current_user.id,
         date=datetime.now(timezone.utc),
         mode="interview",
         activity_type="interview_session_completed",
@@ -586,7 +679,7 @@ async def analyze_resume_text(
     )
 
     analysis = ResumeAnalysis(
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
         file_name=body.fileName,
         overall_fit_score=parsed.get("overallFitScore", 0),
         target_role=parsed.get("targetRole", body.targetRole or "Software Engineer"),

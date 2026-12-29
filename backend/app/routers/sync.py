@@ -62,6 +62,9 @@ def initial_local_to_cloud_sync(
         )
         synced["bookmarks"] += 1
 
+    db.flush()
+    own_note_ids = {row[0] for row in db.query(Note.id).filter(Note.user_id == current_user.id)}
+
     for item in body.annotations:
         item_id = item.get("id")
         if not item_id or db.query(Annotation).filter(Annotation.id == item_id).first():
@@ -72,7 +75,7 @@ def initial_local_to_cloud_sync(
                 user_id=current_user.id,
                 url=item.get("url", ""),
                 text=item.get("text", ""),
-                note_id=item.get("noteId"),
+                note_id=item.get("noteId") if item.get("noteId") in own_note_ids else None,
                 color=item.get("color", "yellow"),
                 range_info=item.get("rangeInfo"),
             )

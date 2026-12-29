@@ -13,7 +13,7 @@ import {
   loginUser,
   getOAuthUrl,
 } from '../services/authService';
-import { extensionQuery, returnToExtension } from '../services/extensionBridge';
+import { afterLoginPath, authQuery, returnToExtension } from '../services/extensionBridge';
 
 interface LoginPageProps {
   onNavigate: (path: string) => void;
@@ -35,7 +35,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
   const [mood, setMood] = useState<Mood>('idle');
 
   const isExtensionSource = getAuthSource() === 'extension';
-  const sourceSuffix = extensionQuery();
+  const sourceSuffix = authQuery();
   const [signedInUser, setSignedInUser] = useState<AnvilUser | null>(null);
 
   // Opened by the extension while already logged in here: offer to continue without a password.
@@ -81,7 +81,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
       await loginUser(email, password);
       setMood('good');
       if (await returnToExtension()) return;
-      setTimeout(() => onNavigate('/account'), 900);
+      setTimeout(() => onNavigate(afterLoginPath()), 900);
     } catch (err: any) {
       setNotice(err?.message || 'Login failed. Please check your credentials.');
       setMood('bad');

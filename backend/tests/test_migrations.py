@@ -95,9 +95,47 @@ def test_legacy_upgrade_preserves_data_and_backfills_identity(legacy):
         assert c.execute(text("SELECT count(*) FROM annotations WHERE user_id = 'u1'")).scalar() == 6
 
         assert _drift(c) == []
-        for table in Base.metadata.tables:
+        # Deleting an account must delete what it owns. Only "who did this" references are blanked,
+        # on rows that belong to a workspace, and a workspace goes with its owner.
+        for table, columns in Base.metadata.tables.items():
             for fk in inspect(c).get_foreign_keys(table):
-                assert fk["options"].get("ondelete") == "CASCADE", (table, fk["name"])
+                assert fk["options"].get("ondelete") in ("CASCADE", "SET NULL"), (table, fk["name"])
+                if fk["referred_table"] == "users" and fk["options"]["ondelete"] == "SET NULL":
+                    assert "workspace_id" in columns.c or "attempt_id" in columns.c, (table, fk["name"])
+
+
+@postgres_only
+def test_studio_accounts_stop_the_migration_until_someone_decides(legacy):
+    url, eng = legacy
+    with eng.begin() as c:
+        c.execute(text(
+            "INSERT INTO studio_users (id, email, full_name, password_hash, role, is_active) "
+            "VALUES ('s1', 'studio@anvil.test', 'S', 'h', 'student', true)"
+        ))
+    with pytest.raises(RuntimeError, match="studio_users: 1 separate"):
+        migrate(url)
+    with eng.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM studio_users")).scalar() == 1
+        assert "role" not in {col["name"] for col in inspect(c).get_columns("users")}
+
+
+@postgres_only
+def test_studio_rows_without_a_workspace_stop_the_migration(legacy):
+    url, eng = legacy
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO studio_subjects (id, workspace_id, name) VALUES ('x', 'ws_gone', 'N')"))
+    with pytest.raises(RuntimeError, match="studio_subjects: 1 row"):
+        migrate(url)
+
+
+@postgres_only
+def test_a_dead_note_link_does_not_cost_the_highlight(legacy):
+    url, eng = legacy
+    with eng.begin() as c:
+        c.execute(text("UPDATE annotations SET note_id = 'deleted-long-ago' WHERE id = 'ann0'"))
+    migrate(url)
+    with eng.connect() as c:
+        assert c.execute(text("SELECT count(*), count(note_id) FROM annotations")).one() == (6, 0)
 
 
 @postgres_only
