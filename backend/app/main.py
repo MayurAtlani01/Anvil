@@ -18,6 +18,7 @@ from app.routers import (
     flashcards,
     exam,
     interview,
+    live_interview,
     progress,
     ai,
     sync,
@@ -104,6 +105,7 @@ app.include_router(annotations.router)
 app.include_router(flashcards.router)
 app.include_router(exam.router)
 app.include_router(interview.router)
+app.include_router(live_interview.router)
 app.include_router(progress.router)
 app.include_router(ai.router)
 app.include_router(sync.router)

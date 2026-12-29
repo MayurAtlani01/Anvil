@@ -44,6 +44,8 @@ def get_operation_quota_limit(operation_type: str) -> int:
         "interview_evaluate": settings.AI_QUOTA_INTERVIEW_EVALUATE_LIMIT,
         "interview_questions": settings.AI_QUOTA_INTERVIEW_QUESTIONS_LIMIT,
         "resume": settings.AI_QUOTA_RESUME_LIMIT,
+        "live_interview": settings.AI_QUOTA_LIVE_INTERVIEW_LIMIT,
+        "live_interview_turn": settings.AI_QUOTA_LIVE_INTERVIEW_TURN_LIMIT,
     }
     return max(1, int(mapping.get(operation_type, 20)))
 

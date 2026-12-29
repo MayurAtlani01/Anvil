@@ -6,6 +6,8 @@ import path from 'path';
 
 export default defineConfig({
   plugins: [react(), crx({ manifest })],
+  // Pages that the manifest does not name
+  build: { rollupOptions: { input: { interview: 'src/interview/index.html' } } },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

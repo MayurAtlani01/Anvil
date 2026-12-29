@@ -20,9 +20,10 @@ class InterviewRoundResponse(BaseModel):
 
 
 class SessionStartRequest(BaseModel):
-    category: Optional[str] = "technical"
+    # Left empty, the round decides the category and every difficulty is used.
+    category: Optional[str] = None
     topic: Optional[str] = None
-    difficulty: Optional[DifficultyLevel] = "medium"
+    difficulty: Optional[DifficultyLevel] = None
     title: Optional[str] = None
     questionIds: Optional[List[str]] = Field(None, alias="questionIds")
     roundId: Optional[str] = Field(None, alias="roundId")  # for backward-compatibility

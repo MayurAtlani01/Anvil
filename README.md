@@ -39,7 +39,7 @@
 | --- | --- |
 | **Reading** | Mark text, listen to it, look up a word, translate, page summary, notes, saved pages, flashcards with spaced repetition |
 | **Exam** | Syllabus tracker, formula sheet (also reads formulas from photos and PDFs), question bank, repeated questions in past papers, revision notes, quizzes, study timer |
-| **Interview** | Your own questions, mock rounds with AI feedback, resume check, past rounds |
+| **Interview** | Your own questions, spoken interview for the job on the open page with follow-up questions and a hire report, quick mock rounds, resume check, past rounds |
 
 There are three ways in: a small button on the edge of each page, the side panel, and the ANVIL icon in the toolbar.
 The button can be moved, or hidden for one site or everywhere.
@@ -142,6 +142,7 @@ Every backend setting is explained in [`backend/.env.example`](backend/.env.exam
 | `REDIS_URL` | Rate limits. Required in production |
 | `CLOUDINARY_*` | Storage of Exam Studio PDFs. Required on Vercel |
 | `SMTP_*` | Verification and password reset emails |
+| `GOOGLE_CLIENT_*`, `GITHUB_CLIENT_*` | Sign-in with Google and GitHub. Optional |
 | `CORS_ORIGINS`, `FRONTEND_URL` | Address of the website |
 | `EXTENSION_IDS` | Extensions that may sign in. Empty allows any, in development only |
 
@@ -193,6 +194,7 @@ frontend/            the extension
   src/background/    service worker: sign-in, requests, data per account
   src/content/       button, text toolbar and cards on web pages
   src/panel/         side panel: Reading, Interview, settings
+  src/interview/     interview for one job, in its own tab
   src/modes/exam/    side panel: Exam
   src/services/      server calls and browser storage
   src/store/         state
@@ -214,9 +216,9 @@ anvil-website/
 
 ## Known limits
 
-- The Google and GitHub sign-in buttons do nothing yet.
+- Google and GitHub sign-in need the keys of an OAuth app each, see `backend/.env.example`.
 - There is no button to delete an account.
-- Interview mode has no shared questions yet, so new users have to add their own.
+- Interview mode has no shared questions. For a quick mock, the AI writes them, which counts against the daily AI limit.
 - AI reads PDFs of up to 12 pages in photos and scans. The free Cloudinary plan takes 10 MB per file.
 - AI uses a free Gemini plan. With many users its daily quota can run out.
 - Emails come from a Gmail address and can land in Spam until ANVIL has its own domain.

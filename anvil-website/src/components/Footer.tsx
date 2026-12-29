@@ -48,6 +48,9 @@ export const Footer: React.FC = () => {
             <a href="#how-it-works" className="hover:text-[#F5F5F5] transition-colors py-1">
               How it works
             </a>
+            <a href="/privacy" className="hover:text-[#F5F5F5] transition-colors py-1">
+              Privacy
+            </a>
           </nav>
 
           {/* Right: Social Icons with 40x40 Touch Targets */}

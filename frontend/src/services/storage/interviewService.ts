@@ -129,13 +129,13 @@ export class StorageInterviewService implements InterviewService {
   }
 
   async startSession(roundId: string, difficulty?: DifficultyLevel): Promise<InterviewSession> {
-    const apiData = await apiFetch<InterviewSession>('/api/interview/sessions', {
+    const result = await apiRequest('/api/interview/sessions', {
       method: 'POST',
       body: JSON.stringify({ roundId, difficulty }),
     });
-    if (apiData !== null) {
-      return apiData;
-    }
+    if (result.success) return result.data as InterviewSession;
+    // Without an account or a connection, practise in this browser. Any other refusal is shown as it is.
+    if (result.reason !== 'signed_out' && result.reason !== 'network') throw new Error(result.error);
 
     const round = DEFAULT_INTERVIEW_ROUNDS.find((r) => r.id === roundId) || DEFAULT_INTERVIEW_ROUNDS[0];
     let questions = await this.getQuestionsForRound(round.id, difficulty);

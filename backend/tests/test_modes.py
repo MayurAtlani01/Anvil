@@ -277,3 +277,34 @@ def test_progress_stats_recording(client):
     stats = stats_res.json()
     assert stats["totalStudyTimeMinutes"] >= 5
     assert len(stats["recentActivity"]) >= 1
+
+
+def test_a_round_uses_its_own_category_and_every_difficulty(client, make_account):
+    headers = make_account().headers
+    for difficulty in ("easy", "hard"):
+        client.post("/api/interview/questions", headers=headers, json={
+            "title": difficulty, "prompt": "p", "category": "dsa", "difficulty": difficulty,
+        })
+    res = client.post("/api/interview/sessions", headers=headers, json={"roundId": "round-dsa"})
+    assert res.status_code == 201, res.text
+    assert {q["title"] for q in res.json()["questions"]} == {"easy", "hard"}
+
+
+def test_end_of_round_feedback_comes_from_the_answers(client, db_session, make_account):
+    from app.db.models import InterviewSession
+
+    account = make_account()
+    feedback = [
+        {"score": 60, "strengths": ["Clear steps"], "improvements": ["Say the complexity"]},
+        {"score": 80, "strengths": ["Clear steps"], "improvements": []},
+        None,
+    ]
+    session = InterviewSession(
+        user_id=account.id, round_id="dsa", round_title="DSA", questions=[],
+        answers=[{"questionId": str(i), "answerText": "a", "feedback": f} for i, f in enumerate(feedback)],
+    )
+    db_session.add(session)
+    db_session.commit()
+    report = client.post(f"/api/interview/sessions/{session.id}/finish", headers=account.headers).json()["overallFeedback"]
+    assert report["totalScore"] == 70
+    assert report["strengths"] == ["Clear steps"] and report["focusAreas"] == ["Say the complexity"]

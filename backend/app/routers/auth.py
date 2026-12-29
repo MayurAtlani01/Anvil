@@ -25,6 +25,7 @@ from app.db.database import get_db
 from app.db.models import (
     AuthorizationCode,
     EmailVerificationToken,
+    OAuthAccount,
     PasswordResetToken,
     RefreshToken,
     User,
@@ -42,6 +43,7 @@ from app.schemas.auth import (
     AuthorizeResponse,
     ForgotPasswordRequest,
     LogoutRequest,
+    OAuthCallbackRequest,
     RefreshRequest,
     ResendVerificationRequest,
     ResetPasswordRequest,
@@ -53,10 +55,12 @@ from app.schemas.auth import (
     UserResponse,
     VerifyEmailRequest,
 )
-from app.services import email_service
+from app.services import email_service, oauth_service
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
+OAUTH_COOKIE = "anvil_oauth"
+OAUTH_COOKIE_SECONDS = 600
 EMAIL_REGEX = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
@@ -136,6 +140,13 @@ def _issue_session_tokens(
     return access_token, raw_refresh
 
 
+def _unused_anvil_id(db: Session) -> str:
+    anvil_id = generate_anvil_id()
+    while db.query(User.id).filter(User.anvil_id == anvil_id).first():
+        anvil_id = generate_anvil_id()
+    return anvil_id
+
+
 def _issue_verification_token(db: Session, user: User) -> str:
     raw = generate_opaque_token(32)
     db.add(
@@ -178,13 +189,9 @@ def register_user(
     if db.query(User.id).filter(User.email == normalized_email).first():
         raise duplicate
 
-    anvil_id = generate_anvil_id()
-    while db.query(User.id).filter(User.anvil_id == anvil_id).first():
-        anvil_id = generate_anvil_id()
-
     full_name = (user_in.full_name or "").strip()[:255]
     user = User(
-        anvil_id=anvil_id,
+        anvil_id=_unused_anvil_id(db),
         email=normalized_email,
         hashed_password=hash_password(user_in.password),
         full_name=full_name,
@@ -570,35 +577,126 @@ def exchange_authorization_code(body: TokenExchangeRequest, db: Session = Depend
     )
 
 
-@router.get("/oauth/{provider}/url")
-def get_oauth_authorization_url(provider: str):
-    """Return OAuth authorization URL if provider credentials are configured; otherwise 503."""
-    if provider not in ("google", "github"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unsupported OAuth provider.")
-
-    if provider == "google" and not (settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET):
+def _require_provider(provider: str) -> str:
+    """Return the provider's display name, or refuse one that is unknown or has no keys."""
+    name = oauth_service.PROVIDERS.get(provider)
+    if not name:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unsupported sign-in provider.")
+    if not oauth_service.is_configured(provider):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Google OAuth is not configured on the backend.",
+            detail=f"{name} sign-in is not set up yet. Please use your email and password.",
         )
-    if provider == "github" and not (settings.GITHUB_CLIENT_ID and settings.GITHUB_CLIENT_SECRET):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="GitHub OAuth is not configured on the backend.",
-        )
+    return name
 
-    state = generate_opaque_token(24)
-    redirect_uri = f"{settings.FRONTEND_URL.rstrip('/')}/oauth/{provider}/callback"
-    if provider == "google":
-        url = (
-            "https://accounts.google.com/o/oauth2/v2/auth"
-            f"?client_id={settings.GOOGLE_CLIENT_ID}&redirect_uri={redirect_uri}"
-            f"&response_type=code&scope=openid%20email%20profile&state={state}"
+
+@router.get(
+    "/oauth/{provider}/url",
+    dependencies=[Depends(rate_limit("oauth_url", max_requests=20, window_seconds=60))],
+)
+def get_oauth_authorization_url(provider: str, response: Response):
+    """Start a Google or GitHub sign-in in this browser."""
+    _require_provider(provider)
+    state, verifier = generate_opaque_token(24), generate_opaque_token(48)
+    # Only this browser can finish the sign-in: the callback compares the state with this cookie.
+    response.set_cookie(
+        key=OAUTH_COOKIE,
+        value=f"{provider}.{state}.{verifier}",
+        max_age=OAUTH_COOKIE_SECONDS,
+        path="/api/auth/oauth",
+        **_cookie_policy(),
+    )
+    return {"url": oauth_service.authorization_url(provider, state, verifier)}
+
+
+@router.post(
+    "/oauth/{provider}/callback",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit("oauth_callback", max_requests=15, window_seconds=60))],
+)
+def finish_oauth_sign_in(
+    provider: str,
+    body: OAuthCallbackRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Finish a Google or GitHub sign-in and open a website session."""
+    name = _require_provider(provider)
+    reject_cross_site_cookie_use(request)
+    started = (request.cookies.get(OAUTH_COOKIE) or "").split(".")
+    if len(started) != 3 or started[0] != provider or not secrets.compare_digest(
+        started[1].encode(), body.state.encode()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"This {name} sign-in has expired. Please try again.",
         )
-    else:
-        url = (
-            "https://github.com/login/oauth/authorize"
-            f"?client_id={settings.GITHUB_CLIENT_ID}&redirect_uri={redirect_uri}"
-            f"&scope=user:email&state={state}"
+    try:
+        identity = oauth_service.fetch_identity(provider, body.code, started[2])
+    except oauth_service.OAuthError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+    try:
+        user = _user_for_identity(db, identity, name)
+        access_token, raw_refresh = _issue_session_tokens(
+            db=db, user=user, platform="website", device_info=body.device_info
         )
-    return {"url": url, "state": state}
+        db.commit()
+    except IntegrityError:
+        # The same person finished two sign-ins at once; the unique indexes let one through.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Please try signing in again."
+        ) from None
+
+    response.delete_cookie(OAUTH_COOKIE, path="/api/auth/oauth", **_cookie_policy())
+    _set_auth_cookies(response, access_token, raw_refresh)
+    return TokenResponse(
+        access_token=access_token,
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        user=UserResponse.model_validate(user),
+    )
+
+
+def _user_for_identity(db: Session, identity: oauth_service.OAuthIdentity, provider_name: str) -> User:
+    """The ANVIL ID of this Google or GitHub account, linked or created if needed (does not commit)."""
+    linked = (
+        db.query(OAuthAccount)
+        .filter(
+            OAuthAccount.provider == identity.provider,
+            OAuthAccount.provider_account_id == identity.account_id,
+        )
+        .first()
+    )
+    user = linked.user if linked else db.query(User).filter(User.email == identity.email).first()
+    if user and not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is deactivated.")
+    if linked:
+        return user
+
+    if user and not user.email_verified:
+        # Somebody else may have registered this address and know the password. Linking now would let
+        # them into the account of the real owner.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "An ANVIL ID with this email exists, but the email is not confirmed. Log in with your "
+                f"password and confirm it first, then {provider_name} will work."
+            ),
+        )
+    if not user:
+        user = User(
+            anvil_id=_unused_anvil_id(db),
+            email=identity.email,
+            hashed_password=None,
+            full_name=identity.full_name,
+            is_active=True,
+            email_verified=True,
+        )
+        db.add(user)
+        db.flush()
+        db.add(UserProfile(user_id=user.id, display_name=identity.full_name or identity.email.split("@")[0]))
+    db.add(OAuthAccount(user_id=user.id, provider=identity.provider, provider_account_id=identity.account_id))
+    db.flush()
+    return user

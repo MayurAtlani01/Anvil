@@ -1,0 +1,68 @@
+body {
+  background-color: var(--panel-canvas);
+  color: var(--panel-ink);
+}
+
+.room-word {
+  font-size: clamp(5rem, 17vw, 15rem);
+}
+
+/* The light at the bottom shows who has the floor: calm while asking, bright while you talk. */
+.room-glow {
+  position: fixed;
+  inset: auto 0 0 0;
+  height: 45vh;
+  pointer-events: none;
+  opacity: 0.35;
+  transition: opacity 600ms;
+  background: radial-gradient(60% 100% at 50% 100%, rgba(var(--anvil-accent-rgb), 0.45), transparent);
+}
+.room-glow[data-on='true'] {
+  opacity: 1;
+}
+
+.seat {
+  position: relative;
+  border: 2px solid var(--panel-line);
+  transition: border-color 200ms, transform 200ms;
+}
+.seat[data-active='true'] {
+  border-color: var(--anvil-accent);
+  transform: scale(1.12);
+}
+.seat[data-speaking='true']::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid var(--anvil-accent);
+  animation: seat-talk 1.1s ease-out infinite;
+}
+@keyframes seat-talk {
+  to {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+
+.score-bar {
+  position: relative;
+  height: 0.75rem;
+  border-radius: 999px;
+  background: var(--panel-raised);
+}
+.score-bar > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--anvil-accent);
+}
+/* Where the last attempt ended */
+.score-bar > b {
+  position: absolute;
+  top: -0.25rem;
+  bottom: -0.25rem;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--panel-ink);
+}

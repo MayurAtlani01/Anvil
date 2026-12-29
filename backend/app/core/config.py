@@ -116,6 +116,8 @@ class Settings(BaseSettings):
     AI_QUOTA_INTERVIEW_EVALUATE_LIMIT: int = 40
     AI_QUOTA_INTERVIEW_QUESTIONS_LIMIT: int = 20
     AI_QUOTA_RESUME_LIMIT: int = 15
+    AI_QUOTA_LIVE_INTERVIEW_LIMIT: int = 5
+    AI_QUOTA_LIVE_INTERVIEW_TURN_LIMIT: int = 40
 
     # Private File Storage & PDF Limits
     # local | cloudinary. Empty: cloudinary when CLOUDINARY_URL is set, otherwise local.

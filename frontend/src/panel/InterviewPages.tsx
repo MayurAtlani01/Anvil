@@ -8,6 +8,8 @@ import { DifficultyLevel, InterviewSession, Question, ResumeAnalysis } from '@/t
 import { Modal } from '@/components/Modal';
 import { canonicalizeRoundId, formatScoreLabel } from '@/utils/interviewHelpers';
 import { cn } from '@/utils/cn';
+import { openInterviewForPage, openInterviewSession } from '@/interview/jobPage';
+import { LIVE_ROUND_ID } from '@/services/api/liveInterview';
 import { Button, Card, Chips, Empty, Headline, Page, TextArea, TextField, Tile } from './ui';
 
 type Category = 'all' | 'dsa' | 'system_design' | 'technical' | 'hr';
@@ -51,6 +53,7 @@ export const InterviewPages: React.FC<InterviewPagesProps> = ({ subView, searchQ
   const { addToast } = useToastStore();
   const userId = useAuthStore((s) => s.user?.id);
   const [sessions, setSessions] = useState<InterviewSession[]>([]);
+  const [isLoaded, setIsLoaded] = useState(false);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [resume, setResume] = useState<ResumeAnalysis | null>(null);
   const [mock, setMock] = useState<InterviewSession | null>(null);
@@ -69,6 +72,8 @@ export const InterviewPages: React.FC<InterviewPagesProps> = ({ subView, searchQ
       setResume(nextResume);
     } catch (err) {
       console.error('[InterviewPages] Could not load interview data:', err);
+    } finally {
+      setIsLoaded(true);
     }
   }, []);
 
@@ -119,8 +124,21 @@ export const InterviewPages: React.FC<InterviewPagesProps> = ({ subView, searchQ
     return (
       <div className="px-4 pb-6">
         <Headline lead="Interview soon?" word="TALK." />
-        <Button kind="main" wide iconAfter={ArrowRight} className="mt-4" onClick={() => onOpen('mock')}>
-          {mock ? 'Continue Mock' : 'Start a Mock'}
+        <Button
+          kind="main"
+          wide
+          iconAfter={ArrowRight}
+          className="mt-4"
+          onClick={() =>
+            void openInterviewForPage().catch(() =>
+              addToast({ type: 'error', message: 'Could not open the interview. Try again.' }),
+            )
+          }
+        >
+          Interview for This Job
+        </Button>
+        <Button wide className="mt-2.5" onClick={() => onOpen('mock')}>
+          {mock ? 'Continue Quick Mock' : 'Quick Mock'}
         </Button>
         <div className="grid grid-cols-3 gap-2.5 mt-3">
           <Tile
@@ -184,7 +202,10 @@ export const InterviewPages: React.FC<InterviewPagesProps> = ({ subView, searchQ
           <TrackPicker isStarting={isStarting} onStart={startMock} />
         ))}
       {section === 'resume' && <ResumeSection resume={resume} onAnalysed={load} onPractise={startMock} />}
-      {section === 'history' && (
+      {section === 'history' && !isLoaded && (
+        <Loader2 className="w-6 h-6 mx-auto mt-10 animate-spin text-accent" aria-label="Loading" />
+      )}
+      {section === 'history' && isLoaded && (
         <HistorySection sessions={sessions} searchQuery={searchQuery} onStart={() => onOpen('mock')} />
       )}
       <AddQuestionDialog
@@ -549,6 +570,11 @@ const HistorySection: React.FC<{
             </div>
             {s.overallFeedback && (
               <p className="mt-2 text-sm leading-relaxed text-soft">{s.overallFeedback.summary}</p>
+            )}
+            {s.roundId === LIVE_ROUND_ID && (
+              <Button className="mt-3 bg-raised" onClick={() => void openInterviewSession(s.id)}>
+                {s.status === 'completed' ? 'Open Report' : 'Continue'}
+              </Button>
             )}
           </Card>
         </li>
