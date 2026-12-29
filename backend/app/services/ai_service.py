@@ -209,6 +209,7 @@ class AIService:
         system_instruction: Optional[str] = None,
         image_base64: Optional[str] = None,
         mime_type: str = "image/png",
+        json_only: bool = False,
     ) -> Tuple[str, Dict[str, Optional[int]]]:
         """Call external LLM provider with retries, scoped circuit breaker, and isolated token usage."""
         self._ensure_configured()
@@ -225,16 +226,16 @@ class AIService:
 
         provider = (self.provider or "gemini").strip().lower()
         model = (self.model or "default").strip()
-        fallback = settings.AI_FALLBACK_MODEL.strip()
-        if provider != "gemini" or fallback in ("", model):
-            return await self._call_model(provider, model, 1 + settings.AI_MAX_RETRIES, prompt, system_instruction, image_base64, mime_type)
-        try:
-            # One attempt: with another model at hand, waiting for a busy one only costs the user time.
-            return await self._call_model(provider, model, 1, prompt, system_instruction, image_base64, mime_type)
-        except (AIModelBusy, httpx.TimeoutException, httpx.ConnectError) as exc:
-            logger.warning("AI model %s is unavailable (%s); using %s.", model, getattr(exc, "detail", type(exc).__name__), fallback)
-            metrics.inc("ai_fallbacks_total")
-            return await self._call_model(provider, fallback, 1 + settings.AI_MAX_RETRIES, prompt, system_instruction, image_base64, mime_type)
+        fallbacks = [m.strip() for m in settings.AI_FALLBACK_MODELS.split(",") if m.strip()] if provider == "gemini" else []
+        models = list(dict.fromkeys([model, *fallbacks]))
+        for name in models[:-1]:
+            try:
+                # One attempt: with another model at hand, waiting for a busy one only costs the user time.
+                return await self._call_model(provider, name, 1, prompt, system_instruction, image_base64, mime_type, json_only)
+            except (AIModelBusy, httpx.TimeoutException, httpx.ConnectError) as exc:
+                logger.warning("AI model %s is unavailable (%s); trying the next one.", name, getattr(exc, "detail", type(exc).__name__))
+                metrics.inc("ai_fallbacks_total")
+        return await self._call_model(provider, models[-1], 1 + settings.AI_MAX_RETRIES, prompt, system_instruction, image_base64, mime_type, json_only)
 
     async def _call_model(
         self,
@@ -245,6 +246,7 @@ class AIService:
         system_instruction: Optional[str],
         image_base64: Optional[str],
         mime_type: str,
+        json_only: bool,
     ) -> Tuple[str, Dict[str, Optional[int]]]:
         breaker = self._get_breaker(provider, model)
         breaker.before_call()
@@ -283,13 +285,16 @@ class AIService:
                             "contents": [{"parts": parts}],
                             "generationConfig": {"maxOutputTokens": settings.AI_MAX_OUTPUT_TOKENS},
                         }
+                        if json_only:
+                            payload["generationConfig"]["responseMimeType"] = "application/json"
                         if system_instruction:
                             payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
                         async with httpx.AsyncClient(timeout=timeout) as client:
                             res = await client.post(url, headers=headers, json=payload)
 
-                        default_backoff = 0.15 * (2 ** attempt) + random.uniform(0.0, 0.1)
+                        # An overloaded model needs seconds, not milliseconds, to recover.
+                        default_backoff = 1.0 * (2 ** attempt) + random.uniform(0.0, 0.5)
                         if res.status_code == 429:
                             if attempt < max_attempts - 1:
                                 await asyncio.sleep(self._parse_retry_after(res.headers, default_backoff))
@@ -334,7 +339,11 @@ class AIService:
                                 "total_tokens": usage_meta.get("totalTokenCount"),
                             }
                         try:
-                            text_out = data["candidates"][0]["content"]["parts"][0]["text"]
+                            # One reply can arrive split over several parts.
+                            parts_out = data["candidates"][0]["content"]["parts"]
+                            text_out = "".join(p.get("text", "") for p in parts_out if not p.get("thought"))
+                            if not text_out:
+                                raise KeyError("text")
                             breaker.record_success()
                             metrics.observe("ai_call", (time.perf_counter() - start_t) * 1000.0)
                             return text_out, usage
@@ -782,6 +791,7 @@ class AIService:
                 system_instruction=system_instruction,
                 image_base64=image_base64,
                 mime_type=mime_type,
+                json_only=True,
             )
         except HTTPException as exc:
             if exc.status_code == status.HTTP_502_BAD_GATEWAY and "429" in str(exc.detail):

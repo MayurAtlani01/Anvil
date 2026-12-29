@@ -89,14 +89,14 @@ class Settings(BaseSettings):
     AI_API_KEY: str = ""
     AI_PROVIDER: str = "gemini"
     AI_MODEL: str = "gemini-3.6-flash"
-    # Used when AI_MODEL is overloaded or out of quota (Gemini only). Empty = no second model.
-    AI_FALLBACK_MODEL: str = "gemini-flash-lite-latest"
+    # Tried in order when AI_MODEL is overloaded or out of quota (Gemini only). Each has its own free quota.
+    AI_FALLBACK_MODELS: str = "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.1-flash-lite"
     AI_CUSTOM_BASE_URL: str = ""
     AI_TIMEOUT_CONNECT_SEC: float = 10.0
     AI_TIMEOUT_READ_SEC: float = 60.0
     AI_MAX_RETRIES: int = 2
     AI_MAX_CONCURRENT_REQUESTS: int = 5
-    AI_MAX_OUTPUT_TOKENS: int = 4096
+    AI_MAX_OUTPUT_TOKENS: int = 16384
     AI_CIRCUIT_BREAKER_THRESHOLD: int = 5
     AI_CIRCUIT_BREAKER_RECOVERY_SEC: int = 60
 
