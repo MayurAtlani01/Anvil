@@ -5,7 +5,7 @@ interface PrivacyPageProps {
   onNavigate: (path: string) => void;
 }
 
-const CONTACT_EMAIL = 'anvilorignals@gmail.com';
+const CONTACT_EMAIL = 'anvilorignal@gmail.com';
 
 const SECTIONS: { title: string; points: string[] }[] = [
   {
