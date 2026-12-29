@@ -1,13 +1,15 @@
 import { InterviewService } from '../api/interview';
 import { DifficultyLevel, InterviewRound, InterviewSession, Question, ResumeAnalysis } from '@/types';
 import { storage } from './storage';
-import { apiFetch } from '../api/apiClient';
+import type { ApiRequest } from '@/background/authSession';
+import { apiFetch, apiRequest, toUpload } from '../api/apiClient';
+import { canonicalizeRoundId, readResumeFileContent } from '@/utils/interviewHelpers';
 
 const SESSIONS_STORAGE_KEY = 'anvil_interview_sessions_data';
 const RESUME_STORAGE_KEY = 'anvil_resume_analysis_data';
 const INTERVIEW_QUESTIONS_KEY = 'anvil_interview_questions_data';
 
-// Standard Practice Tracks definitions
+// Standard Practice Tracks definitions (canonical IDs matching backend /api/interview/rounds)
 export const DEFAULT_INTERVIEW_ROUNDS: InterviewRound[] = [
   {
     id: 'round-dsa',
@@ -19,7 +21,7 @@ export const DEFAULT_INTERVIEW_ROUNDS: InterviewRound[] = [
     difficulty: 'medium',
   },
   {
-    id: 'round-system-design',
+    id: 'round-system_design',
     title: 'System Design & Architecture',
     category: 'system_design',
     description: 'Architecture, scalability, caching, load balancing, and data consistency.',
@@ -28,7 +30,7 @@ export const DEFAULT_INTERVIEW_ROUNDS: InterviewRound[] = [
     difficulty: 'hard',
   },
   {
-    id: 'round-tech-depth',
+    id: 'round-technical',
     title: 'Core Technical & Concurrency',
     category: 'technical',
     description: 'Operating systems, concurrency, database indexing, and networking protocols.',
@@ -37,7 +39,7 @@ export const DEFAULT_INTERVIEW_ROUNDS: InterviewRound[] = [
     difficulty: 'medium',
   },
   {
-    id: 'round-behavioral',
+    id: 'round-hr',
     title: 'Behavioral & Leadership (STAR)',
     category: 'hr',
     description: 'Conflict resolution, leadership, ownership, and engineering collaboration.',
@@ -57,6 +59,16 @@ const MOCK_QUESTION_IDS = new Set([
   'q-tech-1', 'q-tech-2', 'q-tech-3',
   'q-hr-1', 'q-hr-2',
 ]);
+
+/** Checks a resume on the server. A failure says what really went wrong, so the user knows what to do. */
+async function requestResumeAnalysis(path: string, options: ApiRequest): Promise<ResumeAnalysis> {
+  const result = await apiRequest(path, { method: 'POST', ...options });
+  if (result.success) return result.data as ResumeAnalysis;
+  if (result.reason === 'signed_out') throw new Error('Sign in with your ANVIL ID to check your resume.');
+  if (result.reason === 'session_expired') throw new Error('Your session has ended. Please sign in again.');
+  if (result.reason === 'network') throw new Error('ANVIL could not be reached. Check your internet and try again.');
+  throw new Error(result.error);
+}
 
 export class StorageInterviewService implements InterviewService {
   async getRounds(): Promise<InterviewRound[]> {
@@ -100,9 +112,6 @@ export class StorageInterviewService implements InterviewService {
 
     const queryStr = params.toString() ? `?${params.toString()}` : '';
     const apiData = await apiFetch<Question[]>(`/api/interview/questions${queryStr}`);
-    if (apiData !== null) {
-      return apiData;
-    }
 
     let questions = await this.getAllQuestions();
     const round = DEFAULT_INTERVIEW_ROUNDS.find((r) => r.id === roundId);
@@ -113,7 +122,10 @@ export class StorageInterviewService implements InterviewService {
     if (difficulty) {
       questions = questions.filter((q) => q.difficulty === difficulty);
     }
-    return questions;
+    // Questions added while signed out are only in this browser, so they are shown next to the server's.
+    const fromServer = apiData ?? [];
+    const known = new Set(fromServer.map((q) => q.id));
+    return [...questions.filter((q) => !known.has(q.id)), ...fromServer];
   }
 
   async startSession(roundId: string, difficulty?: DifficultyLevel): Promise<InterviewSession> {
@@ -147,9 +159,10 @@ export class StorageInterviewService implements InterviewService {
       ];
     }
 
+    const canonicalRoundId = canonicalizeRoundId(round.id);
     const newSession: InterviewSession = {
       id: `session-${Date.now()}`,
-      roundId: round.id,
+      roundId: canonicalRoundId,
       roundTitle: round.title,
       status: 'in_progress',
       startTime: new Date().toISOString(),
@@ -180,18 +193,11 @@ export class StorageInterviewService implements InterviewService {
 
     const existingAnswerIdx = session.answers.findIndex((a) => a.questionId === questionId);
 
-    const wordCount = answerText.trim().split(/\s+/).length;
-    const feedbackScore = Math.min(96, Math.max(65, 70 + Math.floor(wordCount * 1.5)));
     const feedback = {
-      score: feedbackScore,
-      strengths: [
-        'Structured analytical response covering core technical requirements',
-        'Direct identification of optimal algorithmic / system tradeoffs',
-      ],
-      improvements: [
-        'Include concrete edge cases (e.g. null inputs, network timeouts, concurrency contention)',
-      ],
-      keyTakeaway: 'Solid technical depth and clear articulation.',
+      score: undefined as unknown as number,
+      strengths: [],
+      improvements: ['Backend AI evaluation is unavailable in offline mode; response recorded locally.'],
+      keyTakeaway: 'Response recorded locally (AI grading requires backend connection).',
     };
 
     const answerEntry = {
@@ -229,23 +235,28 @@ export class StorageInterviewService implements InterviewService {
     session.status = 'completed';
     session.endTime = new Date().toISOString();
 
+    const evaluatedScores = session.answers
+      .map((a) => a.feedback?.score)
+      .filter((s): s is number => typeof s === 'number' && !Number.isNaN(s));
     const totalScore =
-      session.answers.length > 0
-        ? Math.round(session.answers.reduce((acc, a) => acc + (a.feedback?.score || 75), 0) / session.answers.length)
-        : 85;
+      evaluatedScores.length > 0
+        ? Math.round(evaluatedScores.reduce((acc, s) => acc + s, 0) / evaluatedScores.length)
+        : (null as unknown as number);
 
     session.overallFeedback = {
       totalScore,
-      summary: `Completed ${session.roundTitle} with overall readiness score of ${totalScore}%.`,
-      strengths: [
-        'Consistent problem decomposition and structured communication',
-        'Demonstrated strong grasp of core domain patterns and invariants',
-      ],
-      focusAreas: [
-        'Double-check edge cases before submitting final response',
-        'Pace solutions within standard 35-minute interview target',
-      ],
-      recommendation: totalScore >= 80 ? 'Ready for onsite technical round.' : 'Recommend 2 more practice sessions.',
+      summary:
+        totalScore !== null
+          ? `Completed ${session.roundTitle} with evaluated readiness score of ${totalScore}%.`
+          : `Completed ${session.roundTitle} with ${session.answers.length} responses recorded (AI evaluation unavailable offline).`,
+      strengths: [],
+      focusAreas: [],
+      recommendation:
+        totalScore !== null
+          ? totalScore >= 80
+            ? 'Ready for onsite technical round.'
+            : 'Recommend targeted practice.'
+          : 'Connect to ANVIL backend for AI scoring and personalized coaching.',
     };
 
     await storage.set(SESSIONS_STORAGE_KEY, sessions);
@@ -273,53 +284,30 @@ export class StorageInterviewService implements InterviewService {
     return sessions.filter((s) => s.id !== 'session-seed-1');
   }
 
-  async analyzeResume(fileName: string, fileContent: string): Promise<ResumeAnalysis> {
-    const apiData = await apiFetch<ResumeAnalysis>('/api/interview/resume/analyze', {
-      method: 'POST',
-      body: JSON.stringify({ fileName, fileContent }),
-    });
-    if (apiData !== null) {
-      return apiData;
+  async uploadResumeFile(file: File, targetRole?: string): Promise<ResumeAnalysis> {
+    const payload = await readResumeFileContent(file);
+    const isTxtOrMd = file.name.toLowerCase().endsWith('.txt') || file.name.toLowerCase().endsWith('.md');
+    if (isTxtOrMd) {
+      return await this.analyzeResume(file.name, payload.text);
     }
 
-    const analysis: ResumeAnalysis = {
-      id: `resume-${Date.now()}`,
-      fileName: fileName || 'Candidate_Resume.pdf',
-      uploadedAt: new Date().toISOString(),
-      overallFitScore: 88,
-      targetRole: 'Full-Stack & Systems Software Engineer',
-      keyStrengths: [
-        'Algorithms & Data Structures (DSA)',
-        'TypeScript / React / Modern Frontend Architecture',
-        'Distributed Caching & Redis Optimization',
-        'Database Schema Indexing & Query Tuning',
-      ],
-      skillGaps: [
-        'Kubernetes Production Ingress & Service Mesh',
-        'gRPC Microservices Architecture',
-      ],
-      recommendedRounds: ['Data Structures & Algorithms', 'System Design & Architecture'],
-      matchingKeywords: [
-        'TypeScript',
-        'React',
-        'PostgreSQL',
-        'Redis',
-        'Docker',
-        'RESTful APIs',
-        'System Design',
-      ],
-      suggestedActionItems: [
-        'Practice System Design: URL Shortener & Rate Limiting',
-        'Review Concurrency: Mutex vs Semaphore & TCP Handshake',
-      ],
-      sampleQuestions: [
-        'How does Redis handle single-threaded concurrency?',
-        'Explain the difference between optimistic and pessimistic locking.',
-      ],
-    };
+    // Only the server can read the text of a PDF or Word file.
+    const parsed = await requestResumeAnalysis('/api/interview/resume/upload', {
+      upload: await toUpload(file, targetRole ? { targetRole } : undefined),
+    });
+    await storage.set(RESUME_STORAGE_KEY, parsed);
+    return parsed;
+  }
 
-    await storage.set(RESUME_STORAGE_KEY, analysis);
-    return analysis;
+  async analyzeResume(fileName: string, fileContent: string): Promise<ResumeAnalysis> {
+    const cleanText = (fileContent || '').trim();
+    if (cleanText.length < 5) {
+      throw new Error('Resume file contains no readable text to analyze.');
+    }
+
+    return requestResumeAnalysis('/api/interview/resume/analyze', {
+      body: JSON.stringify({ fileName, fileContent: cleanText }),
+    });
   }
 
   async getLastResumeAnalysis(): Promise<ResumeAnalysis | null> {

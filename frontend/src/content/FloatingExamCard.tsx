@@ -1,25 +1,87 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { ExamFeatureId } from './railFeatures';
+import { FloatCard, FloatItem, FloatLoading } from './FloatCard';
+import { examService, progressService } from '@/services';
 import {
-  FileText,
-  Sigma,
-  ScrollText,
-  Search,
-  BarChart2,
-  PieChart,
-  Bookmark as BookmarkIcon,
-  X,
-  ExternalLink,
-  CheckCircle2,
-  BookmarkCheck,
-} from 'lucide-react';
-import { ExamFeatureId } from './ExamCollapsedRail';
-import { examService, bookmarksService, progressService } from '@/services';
-import { Formula, Question, RevisionNote, Bookmark, DifficultyLevel } from '@/types';
+  DifficultyLevel,
+  ExamBankQuestion,
+  ExamQuiz,
+  Formula,
+  Question,
+  RevisionNote,
+  SyllabusSubject,
+} from '@/types';
+import {
+  calculateOverallSyllabusProgress,
+  calculateSubjectProgress,
+} from '@/modes/exam/syllabus/progressUtils';
+import { reconcilePomodoroState } from '@/modes/exam/timer/pomodoroEngine';
+import { FormulaText, MathText } from '@/components/MathText';
 
 interface FloatingExamCardProps {
   feature: ExamFeatureId;
   onClose: () => void;
-  onExpandToSidePanel?: () => void;
+  onExpandToSidePanel: () => void;
+}
+
+const TITLES: Record<ExamFeatureId, string> = {
+  syllabus: 'Syllabus',
+  timer: 'Timer',
+  quizzes: 'Quizzes',
+  pyqs: 'Questions',
+  patterns: 'Repeats',
+  formulas: 'Formulas',
+  revision: 'Notes',
+};
+
+const OPEN_LABELS: Partial<Record<ExamFeatureId, string>> = {
+  timer: 'Open Timer',
+  patterns: 'Add Papers',
+};
+
+type Data =
+  | { feature: 'syllabus'; subjects: SyllabusSubject[] }
+  | { feature: 'timer'; text: string }
+  | { feature: 'quizzes'; quizzes: ExamQuiz[] }
+  | { feature: 'pyqs'; mine: ExamBankQuestion[]; library: Question[] }
+  | { feature: 'patterns' }
+  | { feature: 'formulas'; formulas: Formula[] }
+  | { feature: 'revision'; notes: RevisionNote[] };
+
+async function load(feature: ExamFeatureId): Promise<Data> {
+  switch (feature) {
+    case 'syllabus':
+      return { feature, subjects: await examService.getSyllabus() };
+    case 'timer': {
+      const { state } = await reconcilePomodoroState();
+      const topic = state.focusTitle || state.subjectName;
+      if (state.status === 'running') {
+        return {
+          feature,
+          text: state.phase === 'break' ? 'Break time.' : topic ? `Studying ${topic}.` : 'Studying now.',
+        };
+      }
+      return {
+        feature,
+        text:
+          state.status === 'paused'
+            ? 'Paused.'
+            : `${state.focusMinutes} minutes of study, ${state.breakMinutes} off.`,
+      };
+    }
+    case 'quizzes':
+      return { feature, quizzes: await examService.getQuizzes() };
+    case 'pyqs': {
+      const [mine, library] = await Promise.all([examService.getQuestionBank(), examService.getPYQs()]);
+      return { feature, mine, library };
+    }
+    case 'patterns':
+      return { feature };
+    case 'formulas':
+      return { feature, formulas: await examService.getFormulas() };
+    case 'revision':
+      return { feature, notes: await examService.getRevisionNotes() };
+  }
 }
 
 export const FloatingExamCard: React.FC<FloatingExamCardProps> = ({
@@ -27,339 +89,204 @@ export const FloatingExamCard: React.FC<FloatingExamCardProps> = ({
   onClose,
   onExpandToSidePanel,
 }) => {
-  const [pyqs, setPyqs] = useState<Question[]>([]);
-  const [formulas, setFormulas] = useState<Formula[]>([]);
-  const [notes, setNotes] = useState<RevisionNote[]>([]);
-  const [frequentTopics, setFrequentTopics] = useState<Array<{ topic: string; subject: string; count: number; weight: number }>>([]);
-  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
-  const [solvedCount, setSolvedCount] = useState<number>(0);
-
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyLevel | 'all'>('all');
+  const [data, setData] = useState<Data | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    examService.getPYQs().then((q) => setPyqs(q)).catch(() => {});
-    examService.getFormulas().then((f) => setFormulas(f)).catch(() => {});
-    examService.getRevisionNotes().then((n) => setNotes(n)).catch(() => {});
-    examService.getFrequentlyAskedTopics().then((t) => setFrequentTopics(t)).catch(() => {});
-    bookmarksService.list().then((b) => {
-      setBookmarks(b.filter((bm) => bm.contentType === 'formula' || bm.contentType === 'note' || bm.tags?.includes('exam')));
-    }).catch(() => {});
-    progressService.getStats().then((stats) => {
-      if (stats?.recentActivity) {
-        setSolvedCount(stats.recentActivity.filter((a) => a.activityType === 'pyq_solved').length);
-      }
-    }).catch(() => {});
+    let current = true;
+    setData(null);
+    setFailed(false);
+    load(feature)
+      .then((next) => current && setData(next))
+      .catch(() => current && setFailed(true));
+    return () => {
+      current = false;
+    };
   }, [feature]);
 
+  return (
+    <FloatCard
+      title={TITLES[feature]}
+      onClose={onClose}
+      footer={
+        <button type="button" className="anvil-main" onClick={onExpandToSidePanel}>
+          {OPEN_LABELS[feature] ?? 'Open All'}
+        </button>
+      }
+    >
+      {failed ? (
+        <p className="anvil-card-error" role="alert">
+          This could not be loaded.
+        </p>
+      ) : data?.feature === feature ? (
+        <Body data={data} />
+      ) : (
+        <FloatLoading label="Loading" />
+      )}
+    </FloatCard>
+  );
+};
 
+const Quiet: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <p className="anvil-card-quiet">{children}</p>
+);
 
-  const handleSolvePYQ = async (id: string) => {
-    const q = pyqs.find((p) => p.id === id);
+const Body: React.FC<{ data: Data }> = ({ data }) => {
+  switch (data.feature) {
+    case 'syllabus':
+      if (data.subjects.length === 0) return <Quiet>Nothing here yet. Add your first subject.</Quiet>;
+      return (
+        <>
+          <p className="anvil-card-big">{calculateOverallSyllabusProgress(data.subjects).percentage}%</p>
+          <ul className="anvil-list">
+            {data.subjects.map((s) => {
+              const { completed, total } = calculateSubjectProgress(s);
+              return <FloatItem key={s.id} title={s.name} facts={[`${completed} of ${total} topics done`]} />;
+            })}
+          </ul>
+        </>
+      );
+    case 'timer':
+      return <Quiet>{data.text}</Quiet>;
+    case 'quizzes':
+      if (data.quizzes.length === 0)
+        return <Quiet>No quizzes yet. Select text on the page and press Quiz.</Quiet>;
+      return (
+        <ul className="anvil-list">
+          {data.quizzes.map((qz) => (
+            <FloatItem
+              key={qz.id}
+              title={qz.title}
+              facts={[
+                `${qz.questions.length} question${qz.questions.length === 1 ? '' : 's'}`,
+                qz.difficulty,
+              ]}
+            />
+          ))}
+        </ul>
+      );
+    case 'patterns':
+      return <Quiet>Add old exam papers and see which questions keep coming back.</Quiet>;
+    case 'formulas':
+      if (data.formulas.length === 0)
+        return <Quiet>No formulas yet. Select one on the page and press Formula.</Quiet>;
+      return (
+        <ul className="anvil-list">
+          {data.formulas.map((f) => (
+            <FloatItem key={f.id} title={f.name} facts={[f.subject, f.topic]}>
+              <code>
+                <FormulaText formula={f.formula} />
+              </code>
+              {f.explanation && (
+                <p>
+                  <MathText text={f.explanation} />
+                </p>
+              )}
+            </FloatItem>
+          ))}
+        </ul>
+      );
+    case 'revision':
+      if (data.notes.length === 0)
+        return <Quiet>No notes yet. Select text on the page and press Note.</Quiet>;
+      return (
+        <ul className="anvil-list">
+          {data.notes.map((n) => (
+            <FloatItem key={n.id} title={n.title} facts={[n.subject, n.topic]}>
+              {n.summary && (
+                <p>
+                  <MathText text={n.summary} />
+                </p>
+              )}
+              {n.keyPoints?.length > 0 && (
+                <ul className="anvil-points">
+                  {n.keyPoints.slice(0, 3).map((point, i) => (
+                    <li key={i}>
+                      <MathText text={point} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </FloatItem>
+          ))}
+        </ul>
+      );
+    case 'pyqs':
+      return <Questions mine={data.mine} library={data.library} />;
+  }
+};
+
+const Questions: React.FC<{ mine: ExamBankQuestion[]; library: Question[] }> = ({ mine, library }) => {
+  const [difficulty, setDifficulty] = useState<DifficultyLevel | 'all'>('all');
+  const [solved, setSolved] = useState<Set<string>>(new Set());
+
+  const markSolved = async (id: string, title: string) => {
     await progressService.recordActivity({
       mode: 'exam',
       activityType: 'pyq_solved',
       score: 100,
-      metadata: { questionId: id, questionTitle: q?.title },
+      metadata: { questionId: id, questionTitle: title },
     });
-    setSolvedCount((prev) => prev + 1);
+    setSolved((prev) => new Set(prev).add(id));
   };
 
-  // Filtered lists
-  const filteredPyqs = pyqs.filter((q) => {
-    if (selectedDifficulty !== 'all' && q.difficulty !== selectedDifficulty) return false;
-    if (searchQuery.trim()) {
-      const s = searchQuery.toLowerCase();
-      return q.title.toLowerCase().includes(s) || q.prompt.toLowerCase().includes(s);
-    }
-    return true;
-  });
+  const rows = [
+    ...mine.map((q) => ({
+      id: q.id,
+      title: q.questionText,
+      text: undefined as string | undefined,
+      difficulty: q.difficulty,
+      facts: [q.subjectName, q.topic, q.examYear, q.difficulty],
+    })),
+    ...library.map((q) => ({
+      id: q.id,
+      title: q.title,
+      text: q.prompt as string | undefined,
+      difficulty: q.difficulty,
+      facts: [q.subject, q.year, q.difficulty],
+    })),
+  ].filter((q) => difficulty === 'all' || q.difficulty === difficulty);
 
-  const filteredFormulas = formulas.filter((f) => {
-    if (searchQuery.trim()) {
-      const s = searchQuery.toLowerCase();
-      return f.name.toLowerCase().includes(s) || f.formula.toLowerCase().includes(s) || f.explanation.toLowerCase().includes(s);
-    }
-    return true;
-  });
+  if (mine.length + library.length === 0) {
+    return <Quiet>No questions yet. Select one on the page and press Question.</Quiet>;
+  }
 
   return (
-    <div
-      className="anvil-floating-card"
-      onMouseDown={(e) => e.stopPropagation()}
-      role="dialog"
-      style={{ width: 380 }}
-    >
-      {/* 1. Header */}
-      <div className="anvil-card-header">
-        <div className="anvil-badge-coral">
-          {feature === 'pyqs' && <FileText style={{ width: 12, height: 12 }} />}
-          {feature === 'formulas' && <Sigma style={{ width: 12, height: 12 }} />}
-          {feature === 'revision' && <ScrollText style={{ width: 12, height: 12 }} />}
-          {feature === 'search' && <Search style={{ width: 12, height: 12 }} />}
-          {feature === 'frequent' && <BarChart2 style={{ width: 12, height: 12 }} />}
-          {feature === 'progress' && <PieChart style={{ width: 12, height: 12 }} />}
-          {feature === 'bookmarks' && <BookmarkIcon style={{ width: 12, height: 12 }} />}
-          <span>
-            {feature === 'pyqs' && 'Previous Year Questions'}
-            {feature === 'formulas' && 'Formula Repository'}
-            {feature === 'revision' && 'Quick Revision Notes'}
-            {feature === 'search' && 'Exam Search'}
-            {feature === 'frequent' && 'Frequently Asked Topics'}
-            {feature === 'progress' && 'Progress Chart'}
-            {feature === 'bookmarks' && 'Exam Bookmarks'}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          style={{ background: 'none', border: 'none', color: '#737373', cursor: 'pointer', padding: 2 }}
-          title="Close card"
-        >
-          <X style={{ width: 15, height: 15 }} />
-        </button>
-      </div>
-
-      {/* 2. Feature Specific Body */}
-
-      {/* FEATURE 1: PYQS */}
-      {feature === 'pyqs' && (
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-            <span style={{ fontSize: 11, color: '#A7A7A7', fontWeight: 600 }}>Difficulty Filter:</span>
-            <div style={{ display: 'flex', gap: 4 }}>
-              {(['all', 'easy', 'medium', 'hard'] as const).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setSelectedDifficulty(d)}
-                  style={{
-                    padding: '3px 7px',
-                    fontSize: 10,
-                    fontWeight: 700,
-                    textTransform: 'uppercase',
-                    borderRadius: 6,
-                    border: '1px solid',
-                    borderColor: selectedDifficulty === d ? 'var(--anvil-accent)' : '#2A2A2A',
-                    background: selectedDifficulty === d ? 'var(--anvil-accent-surface)' : '#1B1B1B',
-                    color: selectedDifficulty === d ? 'var(--anvil-accent)' : '#A7A7A7',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {d}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {filteredPyqs.length === 0 ? (
-            <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '24px 0', border: '1px solid #242424', borderRadius: 10 }}>
-              No previous year questions in bank.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 260, overflowY: 'auto' }}>
-              {filteredPyqs.map((q) => (
-                <div key={q.id} style={{ padding: '10px 12px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 10 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--anvil-accent)', textTransform: 'uppercase' }}>{q.subject} {q.year ? `(${q.year})` : ''}</span>
-                    <span style={{ fontSize: 10, color: '#737373', textTransform: 'uppercase' }}>{q.difficulty}</span>
-                  </div>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#F5F5F5', marginBottom: 4 }}>{q.title}</div>
-                  <p style={{ fontSize: 11, color: '#A7A7A7', lineHeight: 1.35, marginBottom: 8 }}>{q.prompt}</p>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                    <button
-                      type="button"
-                      onClick={() => handleSolvePYQ(q.id)}
-                      className="anvil-btn-secondary"
-                      style={{ padding: '4px 8px', fontSize: 10 }}
-                    >
-                      <CheckCircle2 style={{ width: 10, height: 10 }} />
-                      <span>Mark Solved</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* FEATURE 2: FORMULA REPOSITORY */}
-      {feature === 'formulas' && (
-        <div>
-          {formulas.length === 0 ? (
-            <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '24px 0', border: '1px solid #242424', borderRadius: 10 }}>
-              No formulas saved in repository yet.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 270, overflowY: 'auto' }}>
-              {formulas.map((f) => (
-                <div key={f.id} style={{ padding: '10px 12px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 10 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--anvil-accent)' }}>{f.subject} • {f.topic}</span>
-                  </div>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#F5F5F5', marginBottom: 4 }}>{f.name}</div>
-                  <div style={{ padding: '6px 8px', background: '#111111', borderRadius: 6, fontFamily: 'monospace', fontSize: 11, color: 'var(--anvil-accent)', textAlign: 'center', marginBottom: 6, border: '1px solid #242424' }}>
-                    {f.formula}
-                  </div>
-                  <p style={{ fontSize: 10, color: '#A7A7A7', lineHeight: 1.3 }}>{f.explanation}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* FEATURE 3: QUICK REVISION NOTES */}
-      {feature === 'revision' && (
-        <div>
-          {notes.length === 0 ? (
-            <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '24px 0', border: '1px solid #242424', borderRadius: 10 }}>
-              No quick revision notes saved yet.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 270, overflowY: 'auto' }}>
-              {notes.map((n) => (
-                <div key={n.id} style={{ padding: '10px 12px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 10 }}>
-                  <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--anvil-accent)' }}>{n.subject} • {n.topic}</span>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#F5F5F5', margin: '3px 0' }}>{n.title}</div>
-                  <p style={{ fontSize: 11, color: '#A7A7A7', lineHeight: 1.35, marginBottom: 6 }}>{n.summary}</p>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3, borderLeft: '2px solid var(--anvil-accent)', paddingLeft: 8 }}>
-                    {n.keyPoints?.slice(0, 3).map((pt, i) => (
-                      <span key={i} style={{ fontSize: 10, color: '#D4D4D8' }}>• {pt}</span>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* FEATURE 4: SEARCH */}
-      {feature === 'search' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ position: 'relative' }}>
-            <Search style={{ width: 14, height: 14, position: 'absolute', left: 10, top: 9, color: '#737373' }} />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search PYQs, formulas, notes..."
-              style={{
-                width: '100%',
-                padding: '7px 10px 7px 30px',
-                borderRadius: 8,
-                background: '#1B1B1B',
-                border: '1px solid #2A2A2A',
-                color: '#F5F5F5',
-                fontSize: 11,
-                outline: 'none',
-              }}
-            />
-          </div>
-
-          <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {filteredPyqs.map((q) => (
-              <div key={q.id} style={{ padding: '7px 10px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 8 }}>
-                <span style={{ fontSize: 9, fontWeight: 700, color: 'var(--anvil-accent)', textTransform: 'uppercase' }}>PYQ • {q.subject}</span>
-                <div style={{ fontSize: 11, fontWeight: 600, color: '#F5F5F5' }}>{q.title}</div>
-              </div>
-            ))}
-            {filteredFormulas.map((f) => (
-              <div key={f.id} style={{ padding: '7px 10px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 8 }}>
-                <span style={{ fontSize: 9, fontWeight: 700, color: 'var(--anvil-accent)', textTransform: 'uppercase' }}>Formula • {f.name}</span>
-                <div style={{ fontSize: 11, fontFamily: 'monospace', color: '#F5F5F5' }}>{f.formula}</div>
-              </div>
-            ))}
-            {!searchQuery.trim() && (
-              <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '18px 0' }}>
-                Type to search across exam questions and formulas.
-              </div>
+    <>
+      <DifficultyPills value={difficulty} onChange={setDifficulty} />
+      {rows.length === 0 && <Quiet>None like that.</Quiet>}
+      <ul className="anvil-list">
+        {rows.map((q) => (
+          <FloatItem key={q.id} title={q.title} facts={q.facts}>
+            {q.text && (
+              <p>
+                <MathText text={q.text} />
+              </p>
             )}
-          </div>
-        </div>
-      )}
-
-
-
-      {/* FEATURE 6: FREQUENTLY ASKED */}
-      {feature === 'frequent' && (
-        <div>
-          {frequentTopics.length === 0 ? (
-            <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '24px 0', border: '1px solid #242424', borderRadius: 10 }}>
-              No topic recurrence data available yet.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 260, overflowY: 'auto' }}>
-              {frequentTopics.map((t, idx) => (
-                <div key={idx} style={{ padding: '8px 10px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 8 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600, color: '#F5F5F5', marginBottom: 4 }}>
-                    <span>#{idx + 1} {t.topic}</span>
-                    <span style={{ color: '#737373', fontSize: 10 }}>{t.count} questions ({t.weight}%)</span>
-                  </div>
-                  <div style={{ width: '100%', height: 4, background: '#242424', borderRadius: 2, overflow: 'hidden' }}>
-                    <div style={{ width: `${t.weight}%`, height: '100%', background: 'var(--anvil-accent)' }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* FEATURE 7: PROGRESS CHART */}
-      {feature === 'progress' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <div style={{ padding: '10px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 10, textAlign: 'center' }}>
-              <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--anvil-accent)' }}>{solvedCount}</div>
-              <div style={{ fontSize: 10, color: '#A7A7A7', textTransform: 'uppercase', fontWeight: 600 }}>PYQs Solved</div>
-            </div>
-            <div style={{ padding: '10px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 10, textAlign: 'center' }}>
-              <div style={{ fontSize: 18, fontWeight: 800, color: '#F5F5F5' }}>{formulas.length}</div>
-              <div style={{ fontSize: 10, color: '#A7A7A7', textTransform: 'uppercase', fontWeight: 600 }}>Formulas Saved</div>
-            </div>
-          </div>
-          <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '10px 0' }}>
-            Real-time exam progress tracked across your study sessions.
-          </div>
-        </div>
-      )}
-
-      {/* FEATURE 8: BOOKMARKS */}
-      {feature === 'bookmarks' && (
-        <div>
-          {bookmarks.length === 0 ? (
-            <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '24px 0', border: '1px solid #242424', borderRadius: 10 }}>
-              No exam items bookmarked yet.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto' }}>
-              {bookmarks.map((bm) => (
-                <div key={bm.id} style={{ padding: '8px 10px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 8 }}>
-                  <span style={{ fontSize: 9, fontWeight: 700, color: 'var(--anvil-accent)', textTransform: 'uppercase' }}>{bm.contentType}</span>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: '#F5F5F5' }}>{bm.title}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 3. Footer Action */}
-      <div className="anvil-card-actions">
-        <button
-          type="button"
-          onClick={() => onExpandToSidePanel?.()}
-          className="anvil-btn-secondary"
-          style={{ width: '100%', justifyContent: 'center' }}
-        >
-          <ExternalLink style={{ width: 11, height: 11 }} />
-          <span>Open Full Exam Dashboard</span>
-        </button>
-      </div>
-    </div>
+            <button
+              type="button"
+              className="anvil-small"
+              disabled={solved.has(q.id)}
+              onClick={() => void markSolved(q.id, q.title)}
+            >
+              {solved.has(q.id) ? 'Done' : 'Mark Done'}
+            </button>
+          </FloatItem>
+        ))}
+      </ul>
+    </>
   );
 };
+
+export const DifficultyPills: React.FC<{
+  value: DifficultyLevel | 'all';
+  onChange: (value: DifficultyLevel | 'all') => void;
+}> = ({ value, onChange }) => (
+  <div className="anvil-pills" role="group" aria-label="Difficulty">
+    {(['all', 'easy', 'medium', 'hard'] as const).map((d) => (
+      <button key={d} type="button" aria-pressed={value === d} onClick={() => onChange(d)}>
+        {d[0].toUpperCase() + d.slice(1)}
+      </button>
+    ))}
+  </div>
+);

@@ -19,7 +19,8 @@ export const useToastStore = create<ToastState>((set) => ({
   addToast: (toast) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const newToast: ToastMessage = { ...toast, id, durationMs: toast.durationMs || 3000 };
-    set((state) => ({ toasts: [...state.toasts, newToast] }));
+    // Only the newest message is shown, so messages never pile up over the page. Errors stay next to it.
+    set((state) => ({ toasts: [...state.toasts.filter((t) => t.type === 'error').slice(-1), newToast] }));
 
     setTimeout(() => {
       set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));

@@ -1,4 +1,39 @@
 import { AnvilMessage } from '@/messaging/types';
+import { pageUrl } from '@/config/pageUrl';
+import { registerAuthMessages } from './authMessages';
+import {
+  EXAM_POMODORO_ALARM_NAME,
+  reconcilePomodoroState,
+} from '@/modes/exam/timer/pomodoroEngine';
+import { resolveSidePanelOpenState } from '@/utils/mv3Lifecycle';
+import { resolveReadingToolbarActionTarget } from '@/utils/readingNav';
+
+registerAuthMessages();
+
+function setSidePanelOpenFlag(open: boolean) {
+  isSidePanelOpen = open;
+  if (typeof chrome !== 'undefined' && chrome.storage?.session?.set) {
+    chrome.storage.session.set({ anvil_sidepanel_open: open }).catch(() => {});
+  }
+  if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+    chrome.storage.local.set({ anvil_sidepanel_open: open }).catch(() => {});
+  }
+}
+
+async function getDurableSidePanelOpenState(): Promise<boolean> {
+  let sessionOpen: boolean | null = null;
+  if (typeof chrome !== 'undefined' && chrome.storage?.session?.get) {
+    try {
+      const res = await chrome.storage.session.get(['anvil_sidepanel_open']);
+      if (typeof res.anvil_sidepanel_open === 'boolean') {
+        sessionOpen = res.anvil_sidepanel_open;
+      }
+    } catch {
+      sessionOpen = null;
+    }
+  }
+  return resolveSidePanelOpenState(isSidePanelOpen, sessionOpen);
+}
 
 // Set panel behavior: Clicking extension action opens Popup (Popup provides quick actions & one-click Side Panel launch)
 if (typeof chrome !== 'undefined' && chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
@@ -13,11 +48,9 @@ let isSidePanelOpen = false;
 if (typeof chrome !== 'undefined' && chrome.runtime?.onConnect) {
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name === 'anvil_sidepanel_port') {
-      isSidePanelOpen = true;
-      chrome.storage.local.set({ anvil_sidepanel_open: true });
+      setSidePanelOpenFlag(true);
       port.onDisconnect.addListener(() => {
-        isSidePanelOpen = false;
-        chrome.storage.local.set({ anvil_sidepanel_open: false });
+        setSidePanelOpenFlag(false);
       });
     }
   });
@@ -25,6 +58,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onConnect) {
 
 // Register Context Menu Items on extension installation
 chrome.runtime.onInstalled.addListener(() => {
+  void injectIntoOpenTabs();
+  reconcilePomodoroState().catch(() => {});
   if (chrome.contextMenus) {
     chrome.contextMenus.removeAll(() => {
       chrome.contextMenus.create({
@@ -52,11 +87,12 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
   if (!tab?.id) return;
 
-  // Open side panel for the active tab
-  try {
-    await chrome.sidePanel.open({ tabId: tab.id });
-  } catch (err) {
-    console.debug('[Anvil ServiceWorker] Failed to open side panel from context menu:', err);
+  if (info.menuItemId !== 'anvil-create-flashcard') {
+    try {
+      await chrome.sidePanel.open({ tabId: tab.id });
+    } catch (err) {
+      console.debug('[Anvil ServiceWorker] Failed to open side panel from context menu:', err);
+    }
   }
 
   // Forward action to Side Panel
@@ -67,32 +103,18 @@ chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
         action: 'explain',
         selection: {
           text: info.selectionText || '',
-          url: tab.url || '',
+          url: pageUrl(tab.url || ''),
           title: tab.title || '',
           rect: { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 },
         },
       });
     }, 400);
   } else if (info.menuItemId === 'anvil-create-flashcard' && info.selectionText) {
-    setTimeout(() => {
-      chrome.runtime.sendMessage({
-        type: 'TOOLBAR_ACTION',
-        action: 'flashcard',
-        selection: {
-          text: info.selectionText || '',
-          url: tab.url || '',
-          title: tab.title || '',
-          rect: { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 },
-        },
-      });
-    }, 400);
+    // The card is written on the page itself, like the Card button of the text toolbar
+    chrome.tabs.sendMessage(tab.id, { type: 'CREATE_FLASHCARD', text: info.selectionText }).catch(() => {});
   } else if (info.menuItemId === 'anvil-summarize-page') {
     setTimeout(() => {
-      chrome.runtime.sendMessage({
-        type: 'NAVIGATE_MODE',
-        mode: 'reading',
-        subView: 'summary',
-      });
+      chrome.runtime.sendMessage({ type: 'TOOLBAR_ACTION', action: 'summarize' }).catch(() => {});
     }, 400);
   }
 });
@@ -114,14 +136,12 @@ function openFallbackPanel(tabId?: number, sendResponse?: (res: any) => void) {
       if (sendResponse) sendResponse({ success: true, method: 'window', state: 'opened' });
     }).catch(() => {
       chrome.tabs.create({ url: panelUrl });
-      isSidePanelOpen = true;
-      chrome.storage.local.set({ anvil_sidepanel_open: true });
+      setSidePanelOpenFlag(true);
       if (sendResponse) sendResponse({ success: true, method: 'tab', state: 'opened' });
     });
   } else if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.create) {
     chrome.tabs.create({ url: panelUrl });
-    isSidePanelOpen = true;
-    chrome.storage.local.set({ anvil_sidepanel_open: true });
+    setSidePanelOpenFlag(true);
     if (sendResponse) sendResponse({ success: true, method: 'tab', state: 'opened' });
   }
 }
@@ -140,8 +160,7 @@ function openSidePanelHelper(tabId?: number, windowId?: number, sendResponse?: (
     const targetOptions: any = tabId ? { tabId } : (windowId ? { windowId } : {});
     chrome.sidePanel.open(targetOptions)
       .then(() => {
-        isSidePanelOpen = true;
-        chrome.storage.local.set({ anvil_sidepanel_open: true });
+        setSidePanelOpenFlag(true);
         console.log('[Anvil Background] Successfully opened Chrome sidePanel');
         if (sendResponse) sendResponse({ success: true, method: 'sidePanel', state: 'opened' });
       })
@@ -150,8 +169,7 @@ function openSidePanelHelper(tabId?: number, windowId?: number, sendResponse?: (
         if (windowId && targetOptions.tabId) {
           chrome.sidePanel.open({ windowId })
             .then(() => {
-              isSidePanelOpen = true;
-              chrome.storage.local.set({ anvil_sidepanel_open: true });
+              setSidePanelOpenFlag(true);
               console.log('[Anvil Background] Successfully opened Chrome sidePanel with windowId');
               if (sendResponse) sendResponse({ success: true, method: 'sidePanelWindow', state: 'opened' });
             })
@@ -171,8 +189,7 @@ function openSidePanelHelper(tabId?: number, windowId?: number, sendResponse?: (
 
 function closeSidePanelHelper(sendResponse?: (res: any) => void) {
   console.log('[Anvil Background] closeSidePanelHelper called');
-  isSidePanelOpen = false;
-  chrome.storage.local.set({ anvil_sidepanel_open: false });
+  setSidePanelOpenFlag(false);
   // Send message to SidePanelShell so it invokes window.close()
   chrome.runtime.sendMessage({ type: 'CLOSE_SIDE_PANEL' }).catch(() => {});
   // Also try chrome.sidePanel.close if supported (Chrome 127+)
@@ -204,6 +221,19 @@ async function injectContentScript(tabId: number) {
   }
 }
 
+/**
+ * Chrome adds the button only to pages opened after an install or update. Tabs that were already
+ * open would show nothing, or an old button that no longer works, until they are refreshed.
+ */
+async function injectIntoOpenTabs() {
+  const excluded = chrome.runtime.getManifest().content_scripts?.[0]?.exclude_matches ?? [];
+  const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+  for (const tab of tabs) {
+    const isExcluded = excluded.some((pattern) => tab.url?.startsWith(pattern.replace(/\*$/, '')));
+    if (tab.id && !tab.discarded && !isExcluded) await injectContentScript(tab.id);
+  }
+}
+
 async function broadcastModeToAllTabs(mode: 'reading' | 'interview' | 'exam', readingFocus: boolean) {
   try {
     const tabs = await chrome.tabs.query({});
@@ -227,14 +257,16 @@ async function broadcastModeToAllTabs(mode: 'reading' | 'interview' | 'exam', re
 }
 
 async function activateMode(tabId: number | undefined, mode: 'reading' | 'interview' | 'exam') {
-  const current = await chrome.storage.local.get(['anvil_reading_focus']);
+  const current = await chrome.storage.local.get(['anvil_reading_focus', 'anvil_active_mode']);
   const readingFocus = current.anvil_reading_focus !== undefined ? Boolean(current.anvil_reading_focus) : true;
 
-  const defaultSubView = mode === 'reading' ? 'summary' : mode === 'interview' ? 'rounds' : 'pyqs';
+  const existingActive = current.anvil_active_mode as { mode?: string; subView?: string } | undefined;
+  const preservedSubView =
+    existingActive?.mode === mode && existingActive?.subView ? existingActive.subView : 'home';
 
   await chrome.storage.local.set({
     anvil_mode: mode,
-    anvil_active_mode: { mode, subView: defaultSubView },
+    anvil_active_mode: { mode, subView: preservedSubView },
     anvil_reading_mode: true,
     anvil_reading_hover: mode === 'reading' && readingFocus,
   });
@@ -256,6 +288,7 @@ async function activateReadingMode(tabId: number) {
 
 // Central Runtime Relay Router
 chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) return false;
   if (message.type === 'ACTIVATE_MODE') {
     const resolveTabId = async (): Promise<number | undefined> => {
       if (message.tabId) return message.tabId;
@@ -293,8 +326,14 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
     const tabId = message.tabId || sender.tab?.id;
     const windowId = sender.tab?.windowId;
     if (message.mode) {
-      chrome.storage.local.set({ anvil_mode: message.mode });
-      chrome.runtime.sendMessage({ type: 'NAVIGATE_MODE', mode: message.mode }).catch(() => {});
+      const payload: { anvil_mode: string; anvil_active_mode?: { mode: string; subView: string } } = {
+        anvil_mode: message.mode,
+      };
+      if (message.subView) {
+        payload.anvil_active_mode = { mode: message.mode, subView: message.subView };
+      }
+      chrome.storage.local.set(payload);
+      chrome.runtime.sendMessage({ type: 'NAVIGATE_MODE', mode: message.mode, subView: message.subView }).catch(() => {});
     }
     openSidePanelHelper(tabId, windowId, sendResponse);
     return true;
@@ -309,20 +348,77 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
     const tabId = message.tabId || sender.tab?.id;
     const windowId = sender.tab?.windowId;
     if (message.mode) {
-      chrome.storage.local.set({ anvil_mode: message.mode });
-      chrome.runtime.sendMessage({ type: 'NAVIGATE_MODE', mode: message.mode }).catch(() => {});
+      const payload: { anvil_mode: string; anvil_active_mode?: { mode: string; subView: string } } = {
+        anvil_mode: message.mode,
+      };
+      if (message.subView) {
+        payload.anvil_active_mode = { mode: message.mode, subView: message.subView };
+      }
+      chrome.storage.local.set(payload);
+      chrome.runtime.sendMessage({ type: 'NAVIGATE_MODE', mode: message.mode, subView: message.subView }).catch(() => {});
     }
-    console.log('[Anvil Background] Received TOGGLE_SIDE_PANEL, isSidePanelOpen:', isSidePanelOpen);
-    if (isSidePanelOpen) {
-      closeSidePanelHelper(sendResponse);
-    } else {
-      openSidePanelHelper(tabId, windowId, sendResponse);
-    }
+    getDurableSidePanelOpenState().then((openNow) => {
+      if (openNow && !message.subView) {
+        closeSidePanelHelper(sendResponse);
+      } else {
+        openSidePanelHelper(tabId, windowId, sendResponse);
+      }
+    });
     return true;
   }
 
   if (message.type === 'TOOLBAR_ACTION') {
     const tabId = sender.tab?.id;
+    const windowId = sender.tab?.windowId;
+
+    // Isolated Exam Mode toolbar handoff: open side panel immediately to preserve Chrome user gesture,
+    // while writing durable pending capture to storage in parallel.
+    if (
+      message.action === 'exam_add_formula' ||
+      message.action === 'exam_save_question' ||
+      message.action === 'exam_quiz' ||
+      message.action === 'exam_revision_note' ||
+      message.action === 'exam_add_syllabus' ||
+      message.action === 'exam_study_pomodoro'
+    ) {
+      const pendingCapture = {
+        id: message.captureId || `cap_${Date.now()}`,
+        action: message.action,
+        text: (message.selection?.text || '').slice(0, 15000),
+        url: pageUrl(message.selection?.url || sender.tab?.url || ''),
+        title: message.selection?.title || sender.tab?.title || '',
+        createdAt: new Date().toISOString(),
+      };
+
+      const storagePromise = chrome.storage.local
+        .set({
+          anvil_mode: 'exam',
+          anvil_exam_pending_capture: pendingCapture,
+        })
+        .catch(() => {});
+
+      openSidePanelHelper(tabId, windowId, () => {
+        storagePromise.finally(() => {
+          chrome.runtime
+            .sendMessage({
+              ...message,
+              captureId: pendingCapture.id,
+            })
+            .catch(() => {});
+          sendResponse({ success: true, captureId: pendingCapture.id });
+        });
+      });
+      return true;
+    }
+
+    const readingSubView = resolveReadingToolbarActionTarget(message.action);
+    chrome.storage.local.set({
+      anvil_mode: 'reading',
+      anvil_active_mode: { mode: 'reading', subView: readingSubView },
+    });
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.set) {
+      chrome.storage.session.set({ anvil_pending_reading_toolbar: message }).catch(() => {});
+    }
     if (tabId && chrome.sidePanel && chrome.sidePanel.open) {
       chrome.sidePanel.open({ tabId }).then(() => {
         setTimeout(() => {
@@ -355,7 +451,12 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
           return;
         }
 
+        const readingSubView = 'summary';
         if (tabId && chrome.sidePanel && chrome.sidePanel.open) {
+          chrome.storage.local.set({
+            anvil_mode: 'reading',
+            anvil_active_mode: { mode: 'reading', subView: readingSubView },
+          });
           chrome.sidePanel.open({ tabId }).then(() => {
             setTimeout(() => {
               chrome.runtime.sendMessage({
@@ -388,43 +489,27 @@ chrome.runtime.onMessage.addListener((message: AnvilMessage, sender, sendRespons
     }
   }
 
-  if ((message as any).type === 'FORWARD_API_REQUEST') {
-    const { path, options } = message as any;
-    (async () => {
-      try {
-        const cfg = await chrome.storage.local.get(['anvil_api_config']);
-        const config = cfg.anvil_api_config || {};
-        const baseUrl = (config.backendUrl && config.backendUrl.trim())
-          ? config.backendUrl.trim().replace(/\/+$/, '')
-          : 'http://127.0.0.1:8000';
-        const cleanPath = path.startsWith('/') ? path : `/${path}`;
-        const url = `${baseUrl}${cleanPath}`;
-        const headers = {
-          'Content-Type': 'application/json',
-          ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
-          ...((options?.headers) || {}),
-        };
-        const resp = await fetch(url, {
-          ...(options || {}),
-          headers,
-        });
-        if (resp.status === 204) {
-          sendResponse({ success: true, data: null });
-          return;
-        }
-        if (!resp.ok) {
-          const errText = await resp.text().catch(() => '');
-          sendResponse({ success: false, error: `API ${resp.status}: ${errText}` });
-          return;
-        }
-        const data = await resp.json();
-        sendResponse({ success: true, data });
-      } catch (err: any) {
-        sendResponse({ success: false, error: err?.message || 'Network error' });
-      }
-    })();
-    return true; // async response
-  }
-
   return false;
 });
+
+// ==========================================
+// EXAM MODE: MV3 POMODORO ALARM LIFECYCLE
+// ==========================================
+if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    reconcilePomodoroState().catch(() => {});
+  });
+}
+
+if (typeof chrome !== 'undefined' && chrome.alarms?.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === EXAM_POMODORO_ALARM_NAME) {
+      reconcilePomodoroState().catch((err) => {
+        console.debug('[Anvil Exam Pomodoro] Alarm reconcile error:', err);
+      });
+    }
+  });
+}
+
+// Reconcile immediately on service worker wake-up
+reconcilePomodoroState().catch(() => {});

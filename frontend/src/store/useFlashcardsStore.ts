@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { Flashcard, Mode } from '@/types';
 import { flashcardsService, CreateFlashcardInput } from '@/services';
+import { selectDueFlashcardsForDeck } from '@/utils/sprint4Helpers';
 
 interface FlashcardsState {
   flashcards: Flashcard[];
@@ -68,8 +69,11 @@ export const useFlashcardsStore = create<FlashcardsState>((set, get) => ({
   },
 
   startReview: async (deckId) => {
-    const { flashcards } = get();
-    const queue = flashcards.length > 0 ? flashcards : await flashcardsService.reviewQueue(deckId);
+    let queue = await flashcardsService.reviewQueue(deckId);
+    if (queue.length === 0) {
+      const { flashcards } = get();
+      queue = selectDueFlashcardsForDeck(flashcards, deckId);
+    }
     set({
       reviewQueue: queue,
       activeReviewIndex: 0,

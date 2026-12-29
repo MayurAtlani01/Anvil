@@ -39,43 +39,38 @@ export const Modal: React.FC<ModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-zinc-950/60 backdrop-blur-xs animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/70 animate-fade-in">
+      <div className="fixed inset-0" onClick={onClose} aria-hidden="true" />
       <div
-        className="fixed inset-0"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className={cn(
-          'relative w-full z-10 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg shadow-popover overflow-hidden flex flex-col max-h-[90vh] animate-scale-in text-zinc-900 dark:text-zinc-100',
-          maxWidthClasses[maxWidth]
+          'relative w-full z-10 bg-card border border-line rounded-2xl shadow-popover overflow-hidden flex flex-col max-h-[92vh] animate-scale-in text-ink',
+          maxWidthClasses[maxWidth],
         )}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-100 dark:border-zinc-800">
+        <div className="flex items-start justify-between gap-2 px-5 pt-5 pb-2">
           <div>
-            <h3 className="text-sm font-semibold tracking-tight">{title}</h3>
-            {description && (
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">{description}</p>
-            )}
+            <h3 className="text-xl font-black tracking-[-0.03em]">{title}</h3>
+            {description && <p className="text-xs text-soft mt-1">{description}</p>}
           </div>
           <button
             onClick={onClose}
-            className="p-1 rounded text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+            type="button"
+            aria-label="Close"
+            className="w-9 h-9 -mt-1 -mr-2 grid place-items-center rounded-full text-soft hover:text-ink hover:bg-raised shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-4 overflow-y-auto flex-1">{children}</div>
+        <div className="px-5 py-3 overflow-y-auto flex-1">{children}</div>
 
         {/* Footer */}
-        {footer && (
-          <div className="flex items-center justify-end gap-2 px-4 py-3 bg-zinc-50 dark:bg-zinc-900/50 border-t border-zinc-100 dark:border-zinc-800">
-            {footer}
-          </div>
-        )}
+        {footer && <div className="flex items-center justify-end gap-2 px-5 pt-2 pb-5">{footer}</div>}
       </div>
     </div>
   );

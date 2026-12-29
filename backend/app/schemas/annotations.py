@@ -1,6 +1,7 @@
 from typing import Any, Dict, Optional, Literal
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from app.core.url_utils import clean_saved_url
 
 AnnotationColor = Literal["yellow", "green", "blue", "purple", "pink"]
 
@@ -13,6 +14,11 @@ class AnnotationCreate(BaseModel):
     rangeInfo: Optional[Dict[str, Any]] = Field(None, alias="rangeInfo")
 
     model_config = ConfigDict(populate_by_name=True)
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, v: str) -> str:
+        return clean_saved_url(v)
 
 
 class AnnotationResponse(BaseModel):

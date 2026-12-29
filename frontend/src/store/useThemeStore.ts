@@ -38,13 +38,13 @@ export function applyThemeToDOM(theme: ThemeMode, accentColor: string) {
   if (theme === 'dark') {
     root.classList.add('dark');
     root.classList.remove('light');
-    document.body.style.backgroundColor = '#0D0F10';
-    document.body.style.color = '#F5F5F4';
+    document.body.style.backgroundColor = '#111111';
+    document.body.style.color = '#F5F5F5';
   } else {
     root.classList.add('light');
     root.classList.remove('dark');
-    document.body.style.backgroundColor = '#F4F5F7';
-    document.body.style.color = '#111827';
+    document.body.style.backgroundColor = '#F6F6F6';
+    document.body.style.color = '#111111';
   }
 
   const styles = getAccentStyles(accentColor);

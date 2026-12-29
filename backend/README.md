@@ -15,9 +15,16 @@ Robust, high-performance, and beginner-readable backend powering the **Anvil Chr
   - **SuperMemo SM-2 Spaced Repetition**: Flashcards review queue and interval calculation.
   - **Bookmarks**: Mode-differentiated unified bookmarks.
   - **Study Analytics**: Real duration tracking, active streaks, and mastery stats.
-- **Security & Auth Status**:
-  - The previous JWT/password authentication system has been removed pending a new authentication design.
-  - User-scoped cloud persistence endpoints are temporarily disabled (returning HTTP `503`) so private data is never exposed without authentication, while extension users continue operating locally via `chrome.storage.local`.
+- **Security & Auth**:
+  - Argon2id password hashing (older bcrypt hashes are upgraded at the next login).
+  - 15-minute JWT access tokens and rotating, single-use refresh tokens with reuse detection.
+  - One ANVIL ID for the website and the extension, connected with Authorization Code + PKCE.
+  - Optional auth support so extension users can operate in guest mode or synced account mode.
+- **AI Exam Studio** (`/api/studio`): subjects, PDF resources, mock exams, timed attempts, handwritten answer
+  sheets, AI evaluation with review, and analytics. It uses the same ANVIL ID; a personal workspace is created
+  the first time someone opens it.
+- **Reliability**: rate limits, AI quotas, idempotent requests, background jobs, `/health/live`, `/health/ready`
+  and `/metrics`. See `HARDENING_RUNBOOK.md`.
 - **AI Abstraction**: Clean provider interface (`gemini` / `openai`). When an external API key is unconfigured, endpoints return a clean HTTP 503 rather than fake/mock data.
 - **Zero Mock Data Policy**: Empty database states return empty arrays (`[]`), adhering strictly to real persistent application state.
 
@@ -41,6 +48,9 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+If the project is inside OneDrive, create the virtual environment outside it. OneDrive can offload
+package files, which then fail to load with `OSError: [Errno 22]`.
+
 ### 3. Configure Environment Variables
 
 Copy `.env.example` to `.env`:
@@ -49,23 +59,7 @@ Copy `.env.example` to `.env`:
 cp .env.example .env
 ```
 
-Edit `.env` to configure your PostgreSQL connection string:
-
-```ini
-# PostgreSQL (Default)
-DATABASE_URL=postgresql+psycopg://postgres:your_password@localhost:5432/anvil_db
-
-# Or SQLite for quick local development
-# DATABASE_URL=sqlite:///./anvil.db
-
-# Allowed CORS Origins
-CORS_ORIGINS=http://localhost:5173,http://localhost:3000,chrome-extension://*
-
-# AI Provider (Optional: leave empty if not using external LLM)
-AI_API_KEY=
-AI_PROVIDER=gemini
-AI_MODEL=gemini-1.5-flash
-```
+Set at least `DATABASE_URL` and `SECRET_KEY`. Every setting is described in `.env.example`.
 
 ### 4. PostgreSQL Database Setup
 
@@ -75,7 +69,15 @@ Create the database in PostgreSQL if it doesn't already exist:
 CREATE DATABASE anvil_db;
 ```
 
-SQLAlchemy automatically creates all tables on server startup.
+Then apply the migrations, now and after every update that adds one:
+
+```powershell
+python -m alembic upgrade head
+```
+
+The server never changes an existing database itself; it only sets up an empty local SQLite file. If the schema is behind the code, it logs an error at
+startup and `/health/ready` returns 503. Validate migrations on a Neon branch before production by pointing
+`DIRECT_DATABASE_URL` at that branch.
 
 ### 5. Run the Server
 
@@ -103,24 +105,56 @@ Once the server is running, visit:
 Run the automated pytest suite:
 
 ```powershell
-pytest -v
+python -m pytest -v
 ```
+
+By default this uses a temporary SQLite database. Set `TEST_DATABASE_URL` to an empty **local** PostgreSQL
+database to include the PostgreSQL-only migration and concurrency tests. Never point it at Neon production.
 
 The test suite validates:
 - Health and status endpoints
-- Removal of obsolete auth routes and temporary `503` restriction on user-scoped cloud persistence endpoints
-- Mode isolation and privacy boundaries for curated library endpoints (`exam` vs `interview`)
+- User registration, login, and JWT protected routes
+- Full CRUD for bookmarks, notes, annotations, and flashcards
+- SM-2 spaced repetition interval computation
+- Mode isolation (ensuring exam resources never mix with interview resources)
+- AI Exam Studio, quotas, idempotency, jobs and rate limits (`tests/studio`)
 - Clean HTTP 503 handling when AI keys are unconfigured (Zero mock data)
+
+---
+
+## Deploying to Vercel
+
+`vercel.json` in the repository root deploys the website and this backend as one project on one address
+(`/api/*` goes to the backend), so the session cookies stay first-party.
+
+1. Run the migrations on a Neon branch first, then on production: `python -m alembic upgrade head`.
+2. In the Vercel project set **Root Directory** to the repository root and **Framework Preset** to *Services*.
+3. Connect a Redis database (Storage > Upstash for Redis). It must add `REDIS_URL`.
+4. Add these environment variables:
+
+| Name | Value |
+| --- | --- |
+| `ENVIRONMENT` / `DEBUG` | `production` / `False` |
+| `DATABASE_URL` | Neon's pooled connection string |
+| `SECRET_KEY` | At least 32 random characters, different from development |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | From the Cloudinary dashboard |
+| `FRONTEND_URL`, `CORS_ORIGINS` | The website's address |
+| `EXTENSION_IDS` | The ID of the extension that may sign in |
+| `AI_API_KEY`, `AI_PROVIDER`, `AI_MODEL` | The AI provider |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | For verification and password reset emails. Gmail: `smtp.gmail.com`, `587`, the address, an app password, `ANVIL <address>` |
+| `VITE_API_BASE_URL` | `/` |
+| `VITE_ANVIL_EXTENSION_ID` | Same as `EXTENSION_IDS` |
+
+5. Deploy, then open `/health/ready`: every check must be `ok`, storage `cloudinary` and email `configured`.
+6. Build the extension (`npm run build` in `frontend/`); it uses the live site.
 
 ---
 
 ## 🔌 Connecting to the Anvil Chrome Extension
 
-1. Open the Anvil Side Panel in Chrome.
-2. Click the **Settings** gear icon in the top header.
-3. In **Backend API URL**, enter:
-   ```
-   http://localhost:8000
-   ```
-4. Click **Save Settings**.
-5. Stateless AI endpoints and curated library endpoints are available immediately; local extension data continues persisting in `chrome.storage.local` while cloud sync awaits the new authentication system.
+1. Start this server on `http://127.0.0.1:8000`, and the website with `npm run dev` in `anvil-website/`
+   (`http://localhost:3000`).
+2. Build the extension with `VITE_API_BASE_URL=http://127.0.0.1:8000` in `frontend/` (`npm run build`) and load `frontend/dist` in `chrome://extensions`.
+3. Open the side panel and choose **Sign In**. The website opens, and the extension connects when you log in.
+
+A built extension uses the live site unless `VITE_API_BASE_URL` or **Settings > Backend API URL** says otherwise.

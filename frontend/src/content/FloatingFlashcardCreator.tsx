@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Layers, X, Check, ArrowRight } from 'lucide-react';
 import { flashcardsService } from '@/services';
+import { pageUrl } from '@/config/pageUrl';
+import { FloatCard } from './FloatCard';
 
 interface FloatingFlashcardCreatorProps {
   initialText?: string;
@@ -14,116 +15,61 @@ export const FloatingFlashcardCreator: React.FC<FloatingFlashcardCreatorProps> =
   onSaved,
 }) => {
   const [front, setFront] = useState(
-    initialText ? `Question: What is meant by "${initialText.substring(0, 40)}..."?` : 'Core Concept'
+    initialText.length > 50
+      ? `What is the main idea of “${initialText.slice(0, 48).trim()}…”?`
+      : initialText && `What does “${initialText}” mean?`,
   );
-  const [back, setBack] = useState(initialText || 'Definition and key details from current reading.');
-  const [isSaved, setIsSaved] = useState(false);
+  const [back, setBack] = useState(initialText);
+  const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle');
 
   const handleSave = async () => {
-    if (!front.trim() || !back.trim()) return;
-
+    setState('saving');
     try {
       await flashcardsService.create({
         front: front.trim(),
         back: back.trim(),
         sourceMode: 'reading',
         contentType: 'article',
+        sourceUrl: pageUrl(),
       });
-      setIsSaved(true);
-      setTimeout(() => {
+      setState('saved');
+      window.setTimeout(() => {
         onSaved();
         onClose();
       }, 900);
-    } catch (err) {
-      console.debug('[Anvil Flashcards] Error saving:', err);
+    } catch {
+      setState('failed');
     }
   };
 
   return (
-    <div
-      className="anvil-floating-card"
-      onMouseDown={(e) => e.stopPropagation()}
-      style={{ width: 340 }}
-      role="dialog"
-    >
-      <div className="anvil-card-header">
-        <div className="anvil-badge-coral">
-          <Layers style={{ width: 12, height: 12 }} />
-          <span>New Flashcard</span>
-        </div>
-
+    <FloatCard
+      title="New flashcard"
+      onClose={onClose}
+      footer={
         <button
           type="button"
-          onClick={onClose}
-          style={{ background: 'none', border: 'none', color: '#737373', cursor: 'pointer', padding: 2 }}
+          className="anvil-main"
+          disabled={!front.trim() || !back.trim() || state === 'saving' || state === 'saved'}
+          onClick={() => void handleSave()}
         >
-          <X style={{ width: 14, height: 14 }} />
+          {state === 'saved' ? 'Saved' : state === 'failed' ? 'Try Again' : 'Save'}
         </button>
-      </div>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
-        <div>
-          <label style={{ fontSize: 10, fontWeight: 700, color: '#A7A7A7', textTransform: 'uppercase', display: 'block', marginBottom: 3 }}>
-            Front (Prompt / Question)
-          </label>
-          <input
-            type="text"
-            value={front}
-            onChange={(e) => setFront(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '6px 8px',
-              borderRadius: 6,
-              background: '#1D1D1D',
-              border: '1px solid #2A2A2A',
-              color: '#F5F5F5',
-              fontSize: 12,
-              outline: 'none',
-            }}
-          />
-        </div>
-
-        <div>
-          <label style={{ fontSize: 10, fontWeight: 700, color: '#A7A7A7', textTransform: 'uppercase', display: 'block', marginBottom: 3 }}>
-            Back (Answer / Details)
-          </label>
-          <textarea
-            rows={3}
-            value={back}
-            onChange={(e) => setBack(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '6px 8px',
-              borderRadius: 6,
-              background: '#1D1D1D',
-              border: '1px solid #2A2A2A',
-              color: '#F5F5F5',
-              fontSize: 12,
-              outline: 'none',
-              resize: 'none',
-            }}
-          />
-        </div>
-      </div>
-
-      <div className="anvil-card-actions" style={{ justifyContent: 'flex-end' }}>
-        <button type="button" onClick={onClose} className="anvil-btn-secondary">
-          Cancel
-        </button>
-        <button type="button" onClick={handleSave} className="anvil-btn-primary">
-          {isSaved ? (
-            <>
-              <Check style={{ width: 12, height: 12 }} />
-              <span>Saved!</span>
-            </>
-          ) : (
-            <>
-              <span>Save Card</span>
-              <ArrowRight style={{ width: 12, height: 12 }} />
-            </>
-          )}
-        </button>
-      </div>
-    </div>
+      }
+    >
+      <label className="anvil-field">
+        Question
+        <textarea autoFocus rows={2} value={front} onChange={(e) => setFront(e.target.value)} />
+      </label>
+      <label className="anvil-field">
+        Answer
+        <textarea rows={4} value={back} onChange={(e) => setBack(e.target.value)} />
+      </label>
+      {state === 'failed' && (
+        <p className="anvil-card-error" role="alert">
+          The card was not saved.
+        </p>
+      )}
+    </FloatCard>
   );
 };

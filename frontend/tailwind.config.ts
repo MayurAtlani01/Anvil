@@ -6,6 +6,27 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        // Theme-aware colours; the values for dark and light live in index.css
+        canvas: 'var(--panel-canvas)',
+        card: 'var(--panel-card)',
+        raised: 'var(--panel-raised)',
+        line: 'var(--panel-line)',
+        ink: 'var(--panel-ink)',
+        soft: 'var(--panel-soft)',
+        faint: 'var(--panel-faint)',
+        accent: 'var(--anvil-accent)',
+        'on-accent': 'var(--anvil-on-accent)',
+        // Neutral greys like the website, instead of Tailwind's bluish ones
+        zinc: {
+          400: '#A7A7A7',
+          500: '#8C8C8C',
+          600: '#6B6B6B',
+          700: '#3A3A3A',
+          800: '#2A2A2A',
+          850: '#222222',
+          900: '#1B1B1B',
+          950: '#111111',
+        },
         anvil: {
           bg: '#0D0F10',
           panel: '#111315',
@@ -64,14 +85,20 @@ const config: Config = {
         ],
       },
       fontSize: {
-        '2xs': ['0.6875rem', { lineHeight: '0.875rem' }],
-        xs: ['0.75rem', { lineHeight: '1rem' }],
-        sm: ['0.8125rem', { lineHeight: '1.25rem' }],
-        base: ['0.875rem', { lineHeight: '1.375rem' }],
-        md: ['0.9375rem', { lineHeight: '1.375rem' }],
-        lg: ['1rem', { lineHeight: '1.5rem' }],
-        xl: ['1.125rem', { lineHeight: '1.625rem' }],
-        '2xl': ['1.25rem', { lineHeight: '1.75rem' }],
+        '2xs': ['0.75rem', { lineHeight: '1.05rem' }],
+        xs: ['0.8125rem', { lineHeight: '1.2rem' }],
+        sm: ['0.875rem', { lineHeight: '1.3rem' }],
+        base: ['0.9375rem', { lineHeight: '1.4rem' }],
+        md: ['0.9375rem', { lineHeight: '1.4rem' }],
+        lg: ['1.0625rem', { lineHeight: '1.5rem' }],
+        xl: ['1.25rem', { lineHeight: '1.6rem' }],
+        '2xl': ['1.5rem', { lineHeight: '1.8rem' }],
+      },
+      borderRadius: {
+        md: '0.625rem',
+        lg: '0.875rem',
+        xl: '1.125rem',
+        '2xl': '1.375rem',
       },
       boxShadow: {
         subtle: '0 1px 2px 0 rgba(0, 0, 0, 0.05)',

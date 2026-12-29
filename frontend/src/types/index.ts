@@ -1,3 +1,5 @@
+export * from './exam';
+
 // Domain Types for Anvil Learning Assistant
 
 export type SurfaceType = 'sidepanel' | 'popup' | 'content';
@@ -82,6 +84,7 @@ export interface Question {
   options?: string[]; // for multiple choice PYQs
   correctAnswer?: string;
   codeSnippet?: string;
+  isLibrary?: boolean;
 }
 
 export interface InterviewRound {
@@ -145,6 +148,8 @@ export interface Formula {
   name: string;
   subject: string;
   topic: string;
+  subjectId?: string;
+  chapterId?: string;
   formula: string;
   explanation: string;
   variables: Array<{
@@ -153,6 +158,10 @@ export interface Formula {
   }>;
   example: string;
   difficulty?: DifficultyLevel;
+  tags?: string[];
+  createdAt?: string;
+  updatedAt?: string;
+  isLibrary?: boolean;
 }
 
 export interface RevisionNote {
@@ -160,10 +169,28 @@ export interface RevisionNote {
   title: string;
   subject: string;
   topic: string;
+  subjectId?: string;
+  chapterId?: string;
+  chapterTitle?: string;
   summary: string;
   keyPoints: string[];
+  headings?: Array<{
+    heading: string;
+    subheadings?: string[];
+    points: string[];
+  }>;
+  definitions?: Array<{
+    term: string;
+    definition: string;
+  }>;
+  importantConcepts?: string[];
+  examples?: string[];
   codeOrSnippet?: string;
   importantFormulas?: string[];
+  sourceUrl?: string;
+  sourceTitle?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ProgressEntry {
@@ -180,6 +207,9 @@ export interface ProgressEntry {
     | 'interview_session_completed'
     | 'pyq_solved'
     | 'formula_reviewed'
+    | 'syllabus_topic_completed'
+    | 'pomodoro_completed'
+    | 'exam_quiz_completed'
     | 'resume_analyzed';
   score?: number;
   durationSec?: number;

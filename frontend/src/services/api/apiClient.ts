@@ -1,89 +1,51 @@
+import type { ApiRequest, ApiResult, ApiUpload } from '@/background/authSession';
+import { API_CONFIG_KEY, EndpointConfig } from '@/config/endpoints';
 import { storage } from '../storage/storage';
-import { APIConfig } from './aiService';
 
-const API_CONFIG_KEY = 'anvil_api_config';
-
-export async function getAPIConfig(): Promise<APIConfig> {
-  return await storage.get<APIConfig>(API_CONFIG_KEY, {});
+export async function getAPIConfig(): Promise<EndpointConfig> {
+  return await storage.get<EndpointConfig>(API_CONFIG_KEY, {});
 }
 
-export async function apiFetch<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T | null> {
-  // If running inside a webpage content script (http/https page), delegate to background service worker
-  // to bypass Mixed Content (HTTPS -> HTTP localhost) and CORS restrictions
-  const isContentScript =
-    typeof window !== 'undefined' &&
-    window.location &&
-    (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
-    typeof chrome !== 'undefined' &&
-    Boolean(chrome.runtime?.sendMessage);
-
-  if (isContentScript) {
-    try {
-      const response = await new Promise<any>((resolve) => {
-        chrome.runtime.sendMessage(
-          {
-            type: 'FORWARD_API_REQUEST',
-            path,
-            options: {
-              method: options.method,
-              headers: options.headers,
-              body: options.body,
-            },
-          },
-          (res) => {
-            if (chrome.runtime.lastError) {
-              resolve(null);
-            } else {
-              resolve(res);
-            }
-          }
-        );
-      });
-
-      if (response && response.success) {
-        return response.data as T;
-      }
-    } catch (err) {
-      console.warn('[Anvil API Client] Content script forwarded request failed:', err);
-    }
-  }
-
-  const config = await getAPIConfig();
-  const baseUrl = (config.backendUrl && config.backendUrl.trim())
-    ? config.backendUrl.trim().replace(/\/+$/, '')
-    : 'http://127.0.0.1:8000';
-
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  const url = `${baseUrl}${cleanPath}`;
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
-    ...((options.headers as Record<string, string>) || {}),
-  };
-
+/**
+ * Send an API request through the background service worker, from any extension surface.
+ *
+ * The worker attaches and refreshes the access token. There is deliberately no direct fetch as a
+ * second attempt: from a content script it would carry the page's origin (rejected by CORS), have
+ * no credentials, and could repeat a write that already succeeded.
+ */
+export async function apiRequest(path: string, options: ApiRequest = {}): Promise<ApiResult> {
   try {
-    const response = await fetch(url, {
-      ...options,
-      headers,
+    if (typeof chrome === 'undefined' || !chrome.runtime?.id) throw new Error('Extension context is unavailable.');
+    const response: ApiResult | undefined = await chrome.runtime.sendMessage({
+      type: 'FORWARD_API_REQUEST',
+      path,
+      options: { method: options.method, body: options.body, upload: options.upload },
     });
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`API ${response.status} ${response.statusText}: ${errText}`);
-    }
-
-    if (response.status === 204) {
-      return null as T;
-    }
-
-    return (await response.json()) as T;
+    if (!response) throw new Error('No response from the background worker.');
+    return response;
   } catch (err) {
-    console.warn(`[Anvil API] Request to ${url} failed, using local storage fallback:`, err);
-    return null;
+    return { success: false, reason: 'network', error: err instanceof Error ? err.message : 'Request failed.' };
   }
 }
 
+/** Returns null when the request did not succeed; callers then use on-device storage. */
+export async function apiFetch<T>(path: string, options: ApiRequest = {}): Promise<T | null> {
+  const result = await apiRequest(path, options);
+  if (result.success) return result.data as T;
+  // Being signed out is a normal state, not a failure worth reporting.
+  if (result.reason !== 'signed_out') {
+    console.warn(`[Anvil API] ${options.method || 'GET'} ${path.split('?')[0]} failed: ${result.error}`);
+  }
+  return null;
+}
+
+/** Prepare a file for `apiRequest({ upload })`. */
+export async function toUpload(file: File, fields?: Record<string, string>): Promise<ApiUpload> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  // In chunks: a whole PDF would exceed the argument limit of String.fromCharCode.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return { name: file.name, type: file.type, base64: btoa(binary), fields };
+}

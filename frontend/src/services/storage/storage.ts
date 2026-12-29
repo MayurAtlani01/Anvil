@@ -3,6 +3,8 @@
  * Backs user-generated application data with chrome.storage.local
  */
 
+import { isStorageQuotaError } from '@/utils/sprint4Helpers';
+
 const memoryStore = new Map<string, string>();
 
 function isStorageAvailable(): boolean {
@@ -15,6 +17,24 @@ function isStorageAvailable(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * In a content script, window.localStorage belongs to the web page the user is visiting.
+ * Writing user data there would expose it to that site, so only extension pages may use it.
+ */
+function getLocalStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' && !/^https?:$/.test(window.location.protocol) ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Earlier versions also copied everything here. */
+if (isStorageAvailable()) {
+  const page = getLocalStorage();
+  if (page) Object.keys(page).forEach((key) => key.startsWith('anvil_anvil_') && page.removeItem(key));
 }
 
 export const storage = {
@@ -46,11 +66,9 @@ export const storage = {
 
     // Web / local fallback
     try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        const item = window.localStorage.getItem(`anvil_${key}`);
-        if (item !== null) {
-          return JSON.parse(item) as T;
-        }
+      const item = getLocalStorage()?.getItem(`anvil_${key}`);
+      if (item != null) {
+        return JSON.parse(item) as T;
       }
     } catch {
       // ignore
@@ -69,31 +87,37 @@ export const storage = {
 
   async set<T>(key: string, value: T): Promise<void> {
     if (isStorageAvailable()) {
-      try {
-        await new Promise<void>((resolve) => {
+      await new Promise<void>((resolve, reject) => {
+        try {
           chrome.storage.local.set({ [key]: value }, () => {
             try {
-              if (chrome.runtime?.lastError) {
-                console.warn(`[Anvil Storage] Error setting ${key}:`, chrome.runtime.lastError);
+              const lastErr = chrome.runtime?.lastError?.message;
+              if (lastErr) {
+                console.warn(`[Anvil Storage] Error setting ${key}:`, lastErr);
+                if (isStorageQuotaError(lastErr)) {
+                  reject(new Error(`Storage quota exceeded while saving "${key}": ${lastErr}`));
+                  return;
+                }
               }
             } catch {
               // Context invalidated during callback
             }
             resolve();
           });
-        });
-      } catch (err) {
-        console.debug(`[Anvil Storage] Extension context invalidated or storage error on set ${key}:`, err);
-      }
+        } catch (err) {
+          console.debug(`[Anvil Storage] Extension context invalidated or storage error on set ${key}:`, err);
+          resolve();
+        }
+      });
     }
 
-    // Web / local fallback
+    // Web / local fallback. With chrome.storage it would be a second copy that no account switch clears.
     try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(`anvil_${key}`, JSON.stringify(value));
+      if (!isStorageAvailable()) getLocalStorage()?.setItem(`anvil_${key}`, JSON.stringify(value));
+    } catch (err: any) {
+      if (isStorageQuotaError(err?.name) || isStorageQuotaError(err?.message)) {
+        throw new Error(`Browser local storage quota exceeded while saving "${key}".`);
       }
-    } catch {
-      // ignore
     }
 
     memoryStore.set(key, JSON.stringify(value));
@@ -113,9 +137,7 @@ export const storage = {
     }
 
     try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.removeItem(`anvil_${key}`);
-      }
+      getLocalStorage()?.removeItem(`anvil_${key}`);
     } catch {
       // ignore
     }

@@ -40,9 +40,6 @@ export const BrowserMockup: React.FC = () => {
 
   return (
     <div className="relative w-full max-w-2xl mx-auto lg:max-w-none">
-      {/* Ambient warm coral backlight under the window */}
-      <div className="absolute -inset-2 bg-gradient-to-tr from-[#FF6B5A]/25 via-[#FF6B5A]/15 to-transparent rounded-3xl blur-2xl opacity-75 pointer-events-none" />
-
       {/* Main Browser Window Frame with perspective tilt */}
       <div className="relative rounded-2xl border border-[#2A2A2A] bg-[#141414] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.9)] overflow-hidden backdrop-blur-xl">
         
@@ -295,45 +292,6 @@ export const BrowserMockup: React.FC = () => {
               </button>
             </div>
           </aside>
-        </div>
-      </div>
-
-      {/* Mascot & Handwritten Callout Annotation (matching reference) */}
-      <div className="relative mt-2 flex items-center justify-end pr-2 md:pr-4 pointer-events-none select-none">
-        <div className="flex items-center space-x-2 sm:space-x-3">
-          {/* Handwritten Coral Text with Curved Arrow */}
-          <div className="text-right">
-            <p className="font-handwritten text-base sm:text-xl md:text-2xl text-[#FF6B5A] font-bold tracking-wide leading-tight">
-              Your<br />
-              AI study<br />
-              companion<br />
-              in the browser.
-            </p>
-            <div className="flex justify-end pr-2 sm:pr-3 pt-0.5 text-[#FF6B5A]">
-              {/* Hand-drawn curving arrow pointing to the mascot */}
-              <svg
-                className="w-5 h-5 sm:w-7 sm:h-7 transform -rotate-12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M19 12c-4 0-8 2-10 7" />
-                <polyline points="12 19 9 19 9 16" />
-              </svg>
-            </div>
-          </div>
-
-          {/* 3D Cute Mascot Character */}
-          <div className="relative w-16 h-16 sm:w-24 sm:h-24 md:w-32 md:h-32 shrink-0 animate-float">
-            <img
-              src="/mascot.png"
-              alt="Anvil Mascot"
-              className="w-full h-full object-contain filter drop-shadow-[0_12px_24px_rgba(255,107,90,0.3)]"
-            />
-          </div>
         </div>
       </div>
     </div>

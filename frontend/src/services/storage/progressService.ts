@@ -37,9 +37,17 @@ export class StorageProgressService implements ProgressService {
     }
 
     const stats = await this.getStats();
+    const sessionId = typeof entry.metadata?.sessionId === 'string' ? entry.metadata.sessionId : null;
+    if (sessionId) {
+      const existing = stats.recentActivity.find((a) => a.metadata?.sessionId === sessionId);
+      if (existing) {
+        return existing;
+      }
+    }
+
     const newEntry: ProgressEntry = {
       ...entry,
-      id: `act-${Date.now()}`,
+      id: sessionId ? `act-${sessionId}` : `act-${Date.now()}`,
       date: new Date().toISOString(),
     };
 

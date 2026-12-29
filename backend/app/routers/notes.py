@@ -2,29 +2,29 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.core.url_utils import matches_page
 from app.db.database import get_db
-from app.db.models import Note
-from app.dependencies import require_authenticated_persistence
+from app.db.models import Note, User
+from app.dependencies.auth import get_current_user
 from app.schemas.notes import NoteCreate, NoteUpdate, NoteResponse
 
-router = APIRouter(
-    prefix="/api/notes",
-    tags=["Notes"],
-    dependencies=[Depends(require_authenticated_persistence)],
-)
+router = APIRouter(prefix="/api/notes", tags=["Notes"])
 
 
 @router.get("", response_model=List[NoteResponse])
 def list_notes(
     url: Optional[str] = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """List notes, optionally filtered by page URL."""
-    query = db.query(Note)
+    query = db.query(Note).filter(Note.user_id == current_user.id)
 
-    if url and url.strip():
-        clean_url = url.split("#")[0].split("?")[0].strip()
-        query = query.filter(Note.url.contains(clean_url))
+    if url is not None:
+        try:
+            query = query.filter(matches_page(Note.url, url))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     notes = query.order_by(Note.created_at.desc()).all()
     return notes
@@ -34,9 +34,10 @@ def list_notes(
 def search_notes(
     q: str = Query(...),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Search notes by content, page title, or tags."""
-    query = db.query(Note)
+    query = db.query(Note).filter(Note.user_id == current_user.id)
 
     term = f"%{q.strip().lower()}%"
     query = query.filter(
@@ -51,9 +52,11 @@ def search_notes(
 def create_note(
     note_in: NoteCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Create a new note."""
     new_note = Note(
+        user_id=current_user.id,
         url=note_in.url,
         page_title=note_in.pageTitle or "Web Page Note",
         selection_text=note_in.selectionText,
@@ -71,8 +74,9 @@ def create_note(
 def get_note(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Note).filter(Note.id == id)
+    query = db.query(Note).filter(Note.id == id, Note.user_id == current_user.id)
     note = query.first()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
@@ -84,8 +88,9 @@ def update_note(
     id: str,
     note_in: NoteUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Note).filter(Note.id == id)
+    query = db.query(Note).filter(Note.id == id, Note.user_id == current_user.id)
     note = query.first()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
@@ -110,8 +115,9 @@ def update_note(
 def delete_note(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Note).filter(Note.id == id)
+    query = db.query(Note).filter(Note.id == id, Note.user_id == current_user.id)
     note = query.first()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")

@@ -8,11 +8,7 @@ interface AnvilLogoProps {
   showContainer?: boolean;
 }
 
-export const AnvilLogo: React.FC<AnvilLogoProps> = ({
-  size = 42,
-  className,
-  showContainer = true,
-}) => {
+export const AnvilLogo: React.FC<AnvilLogoProps> = ({ size = 42, className, showContainer = true }) => {
   const imageElement = (
     <img
       src={logoImg}
@@ -36,8 +32,8 @@ export const AnvilLogo: React.FC<AnvilLogoProps> = ({
   return (
     <div
       className={cn(
-        'rounded-xl bg-[#17181d] border border-[#262831] p-1 flex items-center justify-center shrink-0 shadow-sm overflow-hidden',
-        className
+        'rounded-xl bg-[#1B1B1B] border border-[#2A2A2A] p-1 flex items-center justify-center shrink-0 shadow-sm overflow-hidden',
+        className,
       )}
       style={{ width: size, height: size }}
     >
@@ -45,6 +41,3 @@ export const AnvilLogo: React.FC<AnvilLogoProps> = ({
     </div>
   );
 };
-
-
-

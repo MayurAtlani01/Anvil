@@ -1,0 +1,7 @@
+frontend
+backend/tests
+backend/.venv
+backend/anvil.db
+backend/.env
+backend/storage
+backend/.dev-outbox

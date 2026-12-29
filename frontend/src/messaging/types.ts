@@ -16,23 +16,38 @@ export interface SelectionPayload {
   title: string;
 }
 
-export type AnvilAction = 'explain' | 'translate' | 'highlight' | 'note' | 'flashcard' | 'read';
+export type AnvilAction =
+  | 'explain'
+  | 'translate'
+  | 'highlight'
+  | 'note'
+  | 'flashcard'
+  | 'read'
+  | 'exam_add_formula'
+  | 'exam_save_question'
+  | 'exam_quiz'
+  | 'exam_revision_note'
+  | 'exam_add_syllabus'
+  | 'exam_study_pomodoro';
 
 export type AnvilMessage =
   | {
       type: 'TOOLBAR_ACTION';
       action: AnvilAction;
+      captureId?: string;
       selection: SelectionPayload;
     }
   | {
       type: 'OPEN_SIDE_PANEL';
       tabId?: number;
       mode?: 'reading' | 'interview' | 'exam';
+      subView?: string;
     }
   | {
       type: 'TOGGLE_SIDE_PANEL';
       tabId?: number;
       mode?: 'reading' | 'interview' | 'exam';
+      subView?: string;
     }
   | {
       type: 'CLOSE_SIDE_PANEL';
@@ -119,6 +134,10 @@ export type AnvilMessage =
   | {
       type: 'SET_ACTIVE_MODE';
       mode: 'reading' | 'interview' | 'exam';
+    }
+  | {
+      type: 'CREATE_FLASHCARD';
+      text: string;
     }
   | {
       type: 'SET_READING_FOCUS';

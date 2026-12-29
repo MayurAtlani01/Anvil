@@ -2,20 +2,17 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.core.url_utils import clean_saved_url
 from app.db.database import get_db
-from app.db.models import Bookmark
-from app.dependencies import require_authenticated_persistence
+from app.db.models import Bookmark, User
+from app.dependencies.auth import get_current_user
 from app.schemas.bookmarks import (
     BookmarkCreate,
     BookmarkResponse,
     BookmarkToggleResponse,
 )
 
-router = APIRouter(
-    prefix="/api/bookmarks",
-    tags=["Bookmarks"],
-    dependencies=[Depends(require_authenticated_persistence)],
-)
+router = APIRouter(prefix="/api/bookmarks", tags=["Bookmarks"])
 
 
 @router.get("", response_model=List[BookmarkResponse])
@@ -23,9 +20,10 @@ def list_bookmarks(
     contentType: Optional[str] = Query(None, alias="contentType"),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """List bookmarks with optional filtering by contentType and search term."""
-    query = db.query(Bookmark)
+    query = db.query(Bookmark).filter(Bookmark.user_id == current_user.id)
 
     if contentType:
         query = query.filter(Bookmark.content_type == contentType)
@@ -44,9 +42,11 @@ def list_bookmarks(
 def create_bookmark(
     bookmark_in: BookmarkCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Create a new bookmark."""
     new_bookmark = Bookmark(
+        user_id=current_user.id,
         title=bookmark_in.title,
         url=bookmark_in.url,
         snippet=bookmark_in.snippet,
@@ -64,12 +64,18 @@ def create_bookmark(
 def check_bookmark(
     target: str = Query(...),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Check if a given URL or contentId is already bookmarked."""
-    query = db.query(Bookmark)
+    query = db.query(Bookmark).filter(Bookmark.user_id == current_user.id)
 
+    urls = {target}
+    try:
+        urls.add(clean_saved_url(target, allow_internal=True))
+    except ValueError:
+        pass  # `target` is a content ID
     exists = query.filter(
-        (Bookmark.content_id == target) | (Bookmark.url == target)
+        (Bookmark.content_id == target) | (Bookmark.url.in_(sorted(urls)))
     ).first() is not None
 
     return {"isBookmarked": exists}
@@ -79,9 +85,10 @@ def check_bookmark(
 def toggle_bookmark(
     bookmark_in: BookmarkCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Toggle a bookmark: removes it if it exists, otherwise creates it."""
-    query = db.query(Bookmark)
+    query = db.query(Bookmark).filter(Bookmark.user_id == current_user.id)
 
     if bookmark_in.contentId:
         existing = query.filter(Bookmark.content_id == bookmark_in.contentId).first()
@@ -96,6 +103,7 @@ def toggle_bookmark(
         return BookmarkToggleResponse(bookmark=None, isBookmarked=False)
     else:
         created = Bookmark(
+            user_id=current_user.id,
             title=bookmark_in.title,
             url=bookmark_in.url,
             snippet=bookmark_in.snippet,
@@ -116,8 +124,9 @@ def toggle_bookmark(
 def get_bookmark(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Bookmark).filter(Bookmark.id == id)
+    query = db.query(Bookmark).filter(Bookmark.id == id, Bookmark.user_id == current_user.id)
     bookmark = query.first()
     if not bookmark:
         raise HTTPException(status_code=404, detail="Bookmark not found")
@@ -128,8 +137,9 @@ def get_bookmark(
 def delete_bookmark(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Bookmark).filter(Bookmark.id == id)
+    query = db.query(Bookmark).filter(Bookmark.id == id, Bookmark.user_id == current_user.id)
     bookmark = query.first()
     if not bookmark:
         raise HTTPException(status_code=404, detail="Bookmark not found")

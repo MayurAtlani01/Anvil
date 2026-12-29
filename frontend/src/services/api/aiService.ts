@@ -2,9 +2,7 @@ import { AIService } from './ai';
 import { AnswerFeedback, DictionaryEntry, TranslationResult } from '@/types';
 import { storage } from '../storage/storage';
 import { apiFetch } from './apiClient';
-
-const API_CONFIG_KEY = 'anvil_api_config';
-const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8000';
+import { API_CONFIG_KEY } from '@/config/endpoints';
 
 export interface APIConfig {
   backendUrl?: string;
@@ -19,11 +17,6 @@ export class RealAIService implements AIService {
 
   async saveConfig(config: APIConfig): Promise<void> {
     await storage.set(API_CONFIG_KEY, config);
-  }
-
-  private async getBaseUrl(): Promise<string> {
-    const config = await this.getConfig();
-    return (config.backendUrl?.trim() || DEFAULT_BACKEND_URL).replace(/\/+$/, '');
   }
 
   async summarize(
@@ -240,19 +233,12 @@ export class RealAIService implements AIService {
     text: string,
     count: number = 2
   ): Promise<Array<{ front: string; back: string; difficulty: 'easy' | 'medium' | 'hard' }>> {
-    const baseUrl = await this.getBaseUrl();
-    const config = await this.getConfig();
-
-    const response = await fetch(`${baseUrl}/api/flashcards/generate`, {
+    const result = await apiFetch<Array<{ front: string; back: string; difficulty: 'easy' | 'medium' | 'hard' }>>('/api/flashcards/generate', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
-      },
       body: JSON.stringify({ text, count }),
     });
 
-    if (!response.ok) {
+    if (!result) {
       // Fallback extraction
       const sentences = text.split(/(?<=[.?!])\s+/).filter((s) => s.length > 20);
       return [
@@ -264,7 +250,7 @@ export class RealAIService implements AIService {
       ];
     }
 
-    return await response.json();
+    return result;
   }
 
   async evaluateAnswer(
@@ -273,19 +259,12 @@ export class RealAIService implements AIService {
     answerText: string,
     rubrics?: string[]
   ): Promise<AnswerFeedback> {
-    const baseUrl = await this.getBaseUrl();
-    const config = await this.getConfig();
-
-    const response = await fetch(`${baseUrl}/api/interview/evaluate`, {
+    const result = await apiFetch<AnswerFeedback>('/api/interview/evaluate', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(config.apiKey ? { 'X-API-Key': config.apiKey } : {}),
-      },
       body: JSON.stringify({ questionTitle, questionPrompt, answerText, rubrics }),
     });
 
-    if (!response.ok) {
+    if (!result) {
       return {
         score: 75,
         strengths: ['Identified key principles', 'Clear structure'],
@@ -294,7 +273,7 @@ export class RealAIService implements AIService {
       };
     }
 
-    return await response.json();
+    return result;
   }
 }
 

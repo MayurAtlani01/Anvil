@@ -1,14 +1,28 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Menu, X, ArrowRight } from 'lucide-react';
+import { Menu, X, ArrowRight } from 'lucide-react';
+import { getCurrentUser, wasSignedIn } from '../features/auth/services/authService';
 
 interface NavbarProps {
   onGetAnvil: () => void;
-  onOpenSearch: () => void;
+  onLogin?: () => void;
+  onAccount: () => void;
+  onOpenStudio: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch }) => {
+export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onLogin, onAccount, onOpenStudio }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [signedIn, setSignedIn] = useState(wasSignedIn);
+
+  // The session may have ended since the last visit.
+  useEffect(() => {
+    if (!wasSignedIn()) return;
+    let active = true;
+    getCurrentUser().catch(() => active && setSignedIn(wasSignedIn()));
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -74,19 +88,22 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch }) => {
           >
             How it works
           </a>
+          <button type="button" onClick={onOpenStudio} className="hover:text-[#F5F5F5] transition-colors cursor-pointer">
+            Exam Studio
+          </button>
         </nav>
 
-        {/* Right Actions Desktop: Search & Get Anvil */}
+        {/* Right Actions Desktop */}
         <div className="hidden md:flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            aria-label="Search features"
-            title="Search (Ctrl+K)"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[#A7A7A7] hover:text-[#F5F5F5] hover:bg-[#1D1D1D] border border-transparent hover:border-[#2A2A2A] transition-all cursor-pointer"
-          >
-            <Search className="w-4 h-4" />
-          </button>
+          {onLogin && (
+            <button
+              type="button"
+              onClick={signedIn ? onAccount : onLogin}
+              className="px-4 py-2 rounded-full text-sm font-medium text-[#F5F5F5] hover:text-[#FF6B5A] bg-[#1D1D1D] hover:bg-[#222222] border border-[#2A2A2A] transition-colors cursor-pointer"
+            >
+              {signedIn ? 'My Account' : 'Log In'}
+            </button>
+          )}
 
           <button
             type="button"
@@ -116,17 +133,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch }) => {
           </button>
         </div>
 
-        {/* Mobile Action Controls: Quick Search + Hamburger Button */}
+        {/* Mobile Menu Button */}
         <div className="flex md:hidden items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            aria-label="Search features"
-            className="w-10 h-10 rounded-lg bg-[#1D1D1D] border border-[#2A2A2A] flex items-center justify-center text-[#A7A7A7] hover:text-[#F5F5F5] active:bg-[#252525] transition cursor-pointer"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -179,20 +187,28 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch }) => {
             >
               How it works
             </a>
+            <button
+              type="button"
+              onClick={onOpenStudio}
+              className="hover:text-[#F5F5F5] hover:bg-[#1E1E1E] rounded-lg px-3.5 py-3 min-h-[44px] flex items-center transition-colors cursor-pointer"
+            >
+              Exam Studio
+            </button>
           </nav>
 
           <div className="pt-2 flex flex-col gap-2.5 border-t border-[#222222]">
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                onOpenSearch();
-              }}
-              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#1D1D1D] hover:bg-[#252525] text-[#A7A7A7] hover:text-[#F5F5F5] text-sm flex items-center justify-center gap-2 border border-[#2A2A2A] transition cursor-pointer"
-            >
-              <Search className="w-4 h-4" />
-              <span>Search features (Ctrl+K)</span>
-            </button>
+            {onLogin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  (signedIn ? onAccount : onLogin)();
+                }}
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#1D1D1D] hover:bg-[#252525] text-[#F5F5F5] text-sm font-medium flex items-center justify-center border border-[#2A2A2A] transition cursor-pointer"
+              >
+                {signedIn ? 'My Account' : 'Log In to ANVIL ID'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

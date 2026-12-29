@@ -30,6 +30,8 @@ interface ReadingState {
   isExplaining: boolean;
   explanationError: string | null;
   setPageContext: (title: string, url: string, text: string) => void;
+  /** Switches to another page and forgets what belonged to the previous one. */
+  openPage: (title: string, url: string) => void;
   generateSummary: () => Promise<void>;
   explainSelection: (text: string) => Promise<void>;
   clearExplanation: () => void;
@@ -39,6 +41,11 @@ interface ReadingState {
   stopTTS: () => void;
   setSpeechRate: (rate: number) => void;
 }
+
+/** Summaries made since the panel opened, so coming back to a page does not ask the AI again. */
+const summaries = new Map<string, AISummaryData>();
+
+let activeUtterance: SpeechSynthesisUtterance | null = null;
 
 export const useReadingStore = create<ReadingState>((set, get) => ({
   pageText: '',
@@ -60,8 +67,12 @@ export const useReadingStore = create<ReadingState>((set, get) => ({
     set({ pageTitle: title, pageUrl: url, pageText: text || get().pageText });
   },
 
+  openPage: (title, url) => {
+    set({ pageTitle: title, pageUrl: url, pageText: '', summary: summaries.get(url) ?? null, summaryError: null });
+  },
+
   generateSummary: async () => {
-    const { pageText, pageTitle } = get();
+    const { pageText, pageTitle, pageUrl } = get();
     if (!pageText.trim()) {
       set({ summaryError: 'No page content extracted to summarize.' });
       return;
@@ -76,7 +87,8 @@ export const useReadingStore = create<ReadingState>((set, get) => ({
         durationSec: summary.readTimeMin * 60,
         metadata: { title: pageTitle },
       });
-      set({ summary, isSummarizing: false });
+      summaries.set(pageUrl, summary);
+      set({ isSummarizing: false, ...(get().pageUrl === pageUrl ? { summary } : {}) });
     } catch (err: any) {
       set({
         summaryError: err.message || 'AI backend endpoint not configured.',
@@ -124,13 +136,13 @@ export const useReadingStore = create<ReadingState>((set, get) => ({
       utterance.rate = speechRate;
       utterance.pitch = speechPitch;
 
-      utterance.onend = () => {
-        set({ isSpeaking: false, currentSpeakingText: '' });
+      // Replacing speech ends the old one late; that must not mark the new one as stopped
+      activeUtterance = utterance;
+      const handleEnd = () => {
+        if (activeUtterance === utterance) set({ isSpeaking: false, currentSpeakingText: '' });
       };
-
-      utterance.onerror = () => {
-        set({ isSpeaking: false, currentSpeakingText: '' });
-      };
+      utterance.onend = handleEnd;
+      utterance.onerror = handleEnd;
 
       window.speechSynthesis.speak(utterance);
       set({ isSpeaking: true, currentSpeakingText: text });

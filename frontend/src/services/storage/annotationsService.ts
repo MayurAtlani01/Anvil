@@ -2,6 +2,7 @@ import { CreateAnnotationInput, AnnotationsService } from '../api/annotations';
 import { Annotation } from '@/types';
 import { storage } from './storage';
 import { apiFetch } from '../api/apiClient';
+import { normalizeHttpUrl, savedPageUrl, urlsMatchExact } from '@/utils/urlSafety';
 
 const ANNOTATIONS_STORAGE_KEY = 'anvil_annotations_data';
 
@@ -15,22 +16,24 @@ export class StorageAnnotationsService implements AnnotationsService {
   }
 
   async list(url?: string): Promise<Annotation[]> {
-    const query = url ? `?url=${encodeURIComponent(url)}` : '';
+    const cleanUrl = url !== undefined ? normalizeHttpUrl(url) : undefined;
+    const query = cleanUrl ? `?url=${encodeURIComponent(cleanUrl)}` : '';
     const apiData = await apiFetch<Annotation[]>(`/api/annotations${query}`);
     if (apiData !== null) {
       return apiData;
     }
 
     const list = await this.getStored();
-    if (!url) return list;
-    const cleanUrl = url.split('#')[0].split('?')[0];
-    return list.filter((a) => a.url.includes(cleanUrl) || cleanUrl.includes(a.url));
+    if (!cleanUrl) return list;
+    return list.filter((a) => urlsMatchExact(a.url, cleanUrl));
   }
 
   async create(input: CreateAnnotationInput): Promise<Annotation> {
+    const savedUrl = savedPageUrl(input.url);
+    const normalizedInput = { ...input, url: savedUrl };
     const apiData = await apiFetch<Annotation>('/api/annotations', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify(normalizedInput),
     });
     if (apiData !== null) {
       return apiData;
@@ -39,7 +42,7 @@ export class StorageAnnotationsService implements AnnotationsService {
     const list = await this.getStored();
     const newAnnotation: Annotation = {
       id: `ann-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      url: input.url,
+      url: savedUrl,
       text: input.text,
       noteId: input.noteId,
       color: input.color || 'yellow',
@@ -60,10 +63,10 @@ export class StorageAnnotationsService implements AnnotationsService {
   }
 
   async clearForUrl(url: string): Promise<void> {
-    await apiFetch(`/api/annotations/clear?url=${encodeURIComponent(url)}`, { method: 'DELETE' });
+    const cleanUrl = normalizeHttpUrl(url);
+    await apiFetch(`/api/annotations/clear?url=${encodeURIComponent(cleanUrl)}`, { method: 'DELETE' });
     const list = await this.getStored();
-    const cleanUrl = url.split('#')[0].split('?')[0];
-    const filtered = list.filter((a) => !a.url.includes(cleanUrl) && !cleanUrl.includes(a.url));
+    const filtered = list.filter((a) => !urlsMatchExact(a.url, cleanUrl));
     await this.save(filtered);
   }
 }

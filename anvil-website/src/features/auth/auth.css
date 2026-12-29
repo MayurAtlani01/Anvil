@@ -1,0 +1,29 @@
+/* ANVIL ID Authentication Module Styles */
+
+.anvil-auth-input:-webkit-autofill,
+.anvil-auth-input:-webkit-autofill:hover,
+.anvil-auth-input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #F5F5F5;
+  -webkit-box-shadow: 0 0 0px 1000px #1B1B1B inset;
+  transition: background-color 5000s ease-in-out 0s;
+}
+
+/* Welding mask the mascot wears while a password is being typed */
+.welding-mask {
+  position: absolute;
+  left: 41%;
+  top: 25%;
+  width: 48%;
+  opacity: 0;
+  transform: translateY(-70%) rotate(-32deg);
+  transform-origin: 100% 0;
+  transition: transform 0.38s cubic-bezier(0.3, 1.5, 0.5, 1), opacity 0.14s;
+  pointer-events: none;
+}
+.welding-mask[data-on='true'] {
+  opacity: 1;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .welding-mask { transition: none; }
+}

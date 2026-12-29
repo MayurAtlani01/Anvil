@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import Flashcard
-from app.dependencies import require_authenticated_persistence
+from app.db.models import Flashcard, User
+from app.dependencies.auth import get_current_user
 from app.schemas.flashcards import (
     FlashcardCreate,
     FlashcardUpdate,
@@ -14,11 +14,7 @@ from app.schemas.flashcards import (
 )
 from app.services.sm2_service import calculate_sm2
 
-router = APIRouter(
-    prefix="/api/flashcards",
-    tags=["Flashcards"],
-    dependencies=[Depends(require_authenticated_persistence)],
-)
+router = APIRouter(prefix="/api/flashcards", tags=["Flashcards"])
 
 
 @router.get("", response_model=List[FlashcardResponse])
@@ -27,9 +23,10 @@ def list_flashcards(
     sourceMode: Optional[str] = Query(None, alias="sourceMode"),
     dueOnly: Optional[bool] = Query(False, alias="dueOnly"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """List flashcards with optional filtering by deck, source mode, or due status."""
-    query = db.query(Flashcard)
+    query = db.query(Flashcard).filter(Flashcard.user_id == current_user.id)
 
     if deckId:
         query = query.filter(Flashcard.deck_id == deckId)
@@ -46,9 +43,10 @@ def list_flashcards(
 def get_review_queue(
     deckId: Optional[str] = Query(None, alias="deckId"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Get the queue of cards currently due for review."""
-    query = db.query(Flashcard)
+    query = db.query(Flashcard).filter(Flashcard.user_id == current_user.id)
 
     if deckId:
         query = query.filter(Flashcard.deck_id == deckId)
@@ -61,9 +59,11 @@ def get_review_queue(
 def create_flashcard(
     fc_in: FlashcardCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Create a new flashcard with initial SM-2 defaults."""
     card = Flashcard(
+        user_id=current_user.id,
         front=fc_in.front,
         back=fc_in.back,
         deck_id=fc_in.deckId or "default",
@@ -87,9 +87,10 @@ def record_flashcard_review(
     id: str,
     review_in: FlashcardReviewInput,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Record a review rating (1-5) and calculate next review interval using SuperMemo SM-2."""
-    query = db.query(Flashcard).filter(Flashcard.id == id)
+    query = db.query(Flashcard).filter(Flashcard.id == id, Flashcard.user_id == current_user.id)
     card = query.first()
     if not card:
         raise HTTPException(status_code=404, detail="Flashcard not found")
@@ -115,8 +116,9 @@ def record_flashcard_review(
 def get_flashcard(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Flashcard).filter(Flashcard.id == id)
+    query = db.query(Flashcard).filter(Flashcard.id == id, Flashcard.user_id == current_user.id)
     card = query.first()
     if not card:
         raise HTTPException(status_code=404, detail="Flashcard not found")
@@ -128,8 +130,9 @@ def update_flashcard(
     id: str,
     fc_in: FlashcardUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Flashcard).filter(Flashcard.id == id)
+    query = db.query(Flashcard).filter(Flashcard.id == id, Flashcard.user_id == current_user.id)
     card = query.first()
     if not card:
         raise HTTPException(status_code=404, detail="Flashcard not found")
@@ -152,8 +155,9 @@ def update_flashcard(
 def delete_flashcard(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Flashcard).filter(Flashcard.id == id)
+    query = db.query(Flashcard).filter(Flashcard.id == id, Flashcard.user_id == current_user.id)
     card = query.first()
     if not card:
         raise HTTPException(status_code=404, detail="Flashcard not found")

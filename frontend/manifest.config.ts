@@ -24,11 +24,30 @@ const manifest = defineManifest({
   content_scripts: [
     {
       matches: ['http://*/*', 'https://*/*'],
+      // The Studio is ANVIL itself; the page tools would cover its buttons.
+      exclude_matches: ['https://anvil-nine-taupe.vercel.app/studio*', 'http://localhost:3000/studio*'],
       js: ['src/content/index.tsx'],
       run_at: 'document_start',
     },
   ],
-  permissions: ['storage', 'activeTab', 'scripting', 'sidePanel', 'contextMenus', 'tabs'],
+  permissions: [
+    'storage',
+    'unlimitedStorage',
+    'activeTab',
+    'scripting',
+    'sidePanel',
+    'contextMenus',
+    'tabs',
+    'alarms',
+    'identity',
+  ],
+  externally_connectable: {
+    matches: [
+      'https://anvil-nine-taupe.vercel.app/*',
+      'http://localhost:3000/*',
+      'http://127.0.0.1:3000/*',
+    ],
+  },
   host_permissions: ['http://*/*', 'https://*/*'],
   icons: {
     '16': 'icons/16.png',
