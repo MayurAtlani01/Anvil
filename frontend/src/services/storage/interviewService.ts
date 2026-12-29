@@ -1,7 +1,8 @@
 import { InterviewService } from '../api/interview';
 import { DifficultyLevel, InterviewRound, InterviewSession, Question, ResumeAnalysis } from '@/types';
 import { storage } from './storage';
-import { apiFetch, toUpload } from '../api/apiClient';
+import type { ApiRequest } from '@/background/authSession';
+import { apiFetch, apiRequest, toUpload } from '../api/apiClient';
 import { canonicalizeRoundId, readResumeFileContent } from '@/utils/interviewHelpers';
 
 const SESSIONS_STORAGE_KEY = 'anvil_interview_sessions_data';
@@ -58,6 +59,16 @@ const MOCK_QUESTION_IDS = new Set([
   'q-tech-1', 'q-tech-2', 'q-tech-3',
   'q-hr-1', 'q-hr-2',
 ]);
+
+/** Checks a resume on the server. A failure says what really went wrong, so the user knows what to do. */
+async function requestResumeAnalysis(path: string, options: ApiRequest): Promise<ResumeAnalysis> {
+  const result = await apiRequest(path, { method: 'POST', ...options });
+  if (result.success) return result.data as ResumeAnalysis;
+  if (result.reason === 'signed_out') throw new Error('Sign in with your ANVIL ID to check your resume.');
+  if (result.reason === 'session_expired') throw new Error('Your session has ended. Please sign in again.');
+  if (result.reason === 'network') throw new Error('ANVIL could not be reached. Check your internet and try again.');
+  throw new Error(result.error);
+}
 
 export class StorageInterviewService implements InterviewService {
   async getRounds(): Promise<InterviewRound[]> {
@@ -280,17 +291,12 @@ export class StorageInterviewService implements InterviewService {
       return await this.analyzeResume(file.name, payload.text);
     }
 
-    // For PDF / DOCX, attempt direct backend multipart parsing via pypdf / XML extractor first
-    const parsed = await apiFetch<ResumeAnalysis>('/api/interview/resume/upload', {
-      method: 'POST',
+    // Only the server can read the text of a PDF or Word file.
+    const parsed = await requestResumeAnalysis('/api/interview/resume/upload', {
       upload: await toUpload(file, targetRole ? { targetRole } : undefined),
     });
-    if (parsed !== null) {
-      await storage.set(RESUME_STORAGE_KEY, parsed);
-      return parsed;
-    }
-
-    return await this.analyzeResume(file.name, payload.text);
+    await storage.set(RESUME_STORAGE_KEY, parsed);
+    return parsed;
   }
 
   async analyzeResume(fileName: string, fileContent: string): Promise<ResumeAnalysis> {
@@ -299,17 +305,9 @@ export class StorageInterviewService implements InterviewService {
       throw new Error('Resume file contains no readable text to analyze.');
     }
 
-    const apiData = await apiFetch<ResumeAnalysis>('/api/interview/resume/analyze', {
-      method: 'POST',
+    return requestResumeAnalysis('/api/interview/resume/analyze', {
       body: JSON.stringify({ fileName, fileContent: cleanText }),
     });
-    if (apiData !== null) {
-      return apiData;
-    }
-
-    throw new Error(
-      'Resume ATS analysis requires an active authenticated backend AI connection. No score was fabricated offline.'
-    );
   }
 
   async getLastResumeAnalysis(): Promise<ResumeAnalysis | null> {
