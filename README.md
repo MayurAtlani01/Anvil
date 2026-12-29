@@ -255,4 +255,6 @@ anvil-website/
 | Piyush Tehalani | [@GeekyPiyushh](https://github.com/GeekyPiyushh) |
 | Harshita Lundani | [@harshitalundani-wq](https://github.com/harshitalundani-wq) |
 
-There is no license file yet, so all rights are reserved.
+## License
+
+This project is licensed under the Apache License 2.0. See the LICENSE file for details.
