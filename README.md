@@ -13,7 +13,7 @@
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-000000?style=flat-square&logo=postgresql&logoColor=4169E1)
 ![Vercel](https://img.shields.io/badge/Vercel-000000?style=flat-square&logo=vercel&logoColor=FFFFFF)
 
-**[Website](https://anvil-nine-taupe.vercel.app)** &nbsp;·&nbsp; **[Exam Studio](https://anvil-nine-taupe.vercel.app/studio)**
+**[Website](https://anvil-nine-taupe.vercel.app)** &nbsp;·&nbsp; **[Exam Studio](https://anvil-nine-taupe.vercel.app/studio)** &nbsp;·&nbsp; **[Privacy](https://anvil-nine-taupe.vercel.app/privacy)**
 
 </div>
 
@@ -39,19 +39,26 @@
 | --- | --- |
 | **Reading** | Mark text, listen to it, look up a word, translate, page summary, notes, saved pages, flashcards with spaced repetition |
 | **Exam** | Syllabus tracker, formula sheet (also reads formulas from photos and PDFs), question bank, repeated questions in past papers, revision notes, quizzes, study timer |
-| **Interview** | Your own questions, spoken interview for the job on the open page with follow-up questions and a hire report, quick mock rounds, resume check, past rounds |
+| **Interview** | Interview for the job on the open page, quick mock rounds, your own questions, resume check, past rounds |
 
 There are three ways in: a small button on the edge of each page, the side panel, and the ANVIL icon in the toolbar.
-The button can be moved, or hidden for one site or everywhere.
+The button can be moved, or hidden for one site or everywhere. Chrome allows no extension on its own pages, such as
+Settings and the Web Store, so there is no button there.
+
+**Interview for This Job** opens in its own tab. It reads the job from the page and, if you like, your resume. The
+interviewer speaks, listens or lets you type, asks follow-up questions and can set a code task. You choose a friendly,
+strict or silent interviewer, or a panel of three. The report says "hire" or "not yet", scores each skill, shows a
+stronger answer for each question, and compares the result with your last attempt.
 
 **On the website**
 
 - **Exam Studio** (`/studio`): upload study material, find patterns in past papers, make a mock exam, answer it typed
   or on paper, and get it checked by AI against a marking scheme.
-- **ANVIL ID**: one account for the website and the extension, with email verification and password reset.
+- **ANVIL ID**: one account for the website and the extension. Sign in with email, Google or GitHub. Email verification
+  and password reset are included.
 
-The extension also works without an account: study data then stays in the browser. Exam Studio, the resume check and
-AI feedback on interview answers need an ANVIL ID.
+The extension also works without an account: study data then stays in the browser. Exam Studio, the job
+interview, the resume check and AI feedback on interview answers need an ANVIL ID.
 
 ## How it fits together
 
@@ -127,6 +134,7 @@ npm run build
 
 Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select `frontend/dist`. After
 every new build press the reload arrow on the ANVIL card. Without `VITE_API_BASE_URL` the build uses the live site.
+Until you press reload, newly opened pages can be missing the ANVIL button.
 
 **Email in development:** nothing is sent. Messages are saved as files in `backend/.dev-outbox/`.
 
@@ -199,7 +207,7 @@ frontend/            the extension
   src/services/      server calls and browser storage
   src/store/         state
 anvil-website/
-  src/home/, src/components/   home page
+  src/home/, src/components/   home page, privacy page
   src/features/auth/           sign in, register, account
   src/studio/                  Exam Studio
 ```
@@ -213,11 +221,17 @@ anvil-website/
 - In the browser, study data is kept apart for each account and put aside on sign-out. Notes, flashcards, saved pages
   and interview data are also stored on the server for signed-in users. The syllabus, quizzes and other Exam mode data
   exist only in the browser.
+- For signed-in users the extension sends the address of each opened page to the backend, to find the highlights made
+  there. The address is not saved in the database.
+- AI features send their text or file to Google Gemini. In the job interview, Chrome sends the voice to Google to turn
+  it into text. The [privacy page](https://anvil-nine-taupe.vercel.app/privacy) explains this to users; keep it up to
+  date when a feature handles data in a new way.
 
 ## Known limits
 
-- Google and GitHub sign-in need the keys of an OAuth app each, see `backend/.env.example`.
+- On your own computer, Google and GitHub sign-in need the keys of an OAuth app each, see `backend/.env.example`.
 - There is no button to delete an account.
+- The job interview is practice: an AI judges the answers. Speaking needs Chrome's speech recognition; typing always works.
 - Interview mode has no shared questions. For a quick mock, the AI writes them, which counts against the daily AI limit.
 - AI reads PDFs of up to 12 pages in photos and scans. The free Cloudinary plan takes 10 MB per file.
 - AI uses a free Gemini plan. With many users its daily quota can run out.
@@ -234,7 +248,11 @@ anvil-website/
 
 ## Team
 
-Contributors in the git history: [Mayuresh Atlani](https://github.com/MayurAtlani01), Aaditya Haswani,
-Piyush Tehalani and Harshita Lundani.
+| Name | GitHub |
+| --- | --- |
+| Mayuresh Atlani | [@MayurAtlani01](https://github.com/MayurAtlani01) |
+| Aaditya Haswani | [@AadityaHaswani](https://github.com/AadityaHaswani) |
+| Piyush Tehalani | [@GeekyPiyushh](https://github.com/GeekyPiyushh) |
+| Harshita Lundani | [@harshitalundani-wq](https://github.com/harshitalundani-wq) |
 
 There is no license file yet, so all rights are reserved.
