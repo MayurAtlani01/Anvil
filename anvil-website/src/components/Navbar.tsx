@@ -1,15 +1,28 @@
 import React, { useState, useEffect } from 'react';
 import { Menu, X, ArrowRight } from 'lucide-react';
+import { getCurrentUser, wasSignedIn } from '../features/auth/services/authService';
 
 interface NavbarProps {
   onGetAnvil: () => void;
   onLogin?: () => void;
+  onAccount: () => void;
   onOpenStudio: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onLogin, onOpenStudio }) => {
+export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onLogin, onAccount, onOpenStudio }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [signedIn, setSignedIn] = useState(wasSignedIn);
+
+  // The session may have ended since the last visit.
+  useEffect(() => {
+    if (!wasSignedIn()) return;
+    let active = true;
+    getCurrentUser().catch(() => active && setSignedIn(wasSignedIn()));
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -85,10 +98,10 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onLogin, onOpenStudi
           {onLogin && (
             <button
               type="button"
-              onClick={onLogin}
+              onClick={signedIn ? onAccount : onLogin}
               className="px-4 py-2 rounded-full text-sm font-medium text-[#F5F5F5] hover:text-[#FF6B5A] bg-[#1D1D1D] hover:bg-[#222222] border border-[#2A2A2A] transition-colors cursor-pointer"
             >
-              Log In
+              {signedIn ? 'My Account' : 'Log In'}
             </button>
           )}
 
@@ -189,11 +202,11 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onLogin, onOpenStudi
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  onLogin();
+                  (signedIn ? onAccount : onLogin)();
                 }}
                 className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#1D1D1D] hover:bg-[#252525] text-[#F5F5F5] text-sm font-medium flex items-center justify-center border border-[#2A2A2A] transition cursor-pointer"
               >
-                Log In to ANVIL ID
+                {signedIn ? 'My Account' : 'Log In to ANVIL ID'}
               </button>
             )}
             <button

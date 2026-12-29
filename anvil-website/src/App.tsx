@@ -86,6 +86,7 @@ export const App: React.FC = () => {
       <Navbar
         onGetAnvil={() => setIsGetAnvilOpen(true)}
         onLogin={() => navigate('/login')}
+        onAccount={() => navigate('/account')}
         onOpenStudio={() => navigate('/studio')}
       />
 

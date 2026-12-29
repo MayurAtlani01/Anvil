@@ -165,8 +165,31 @@ export async function registerUser(fullName: string, email: string, password: st
   });
 }
 
+const SIGNED_IN_KEY = 'anvil-signed-in';
+
+/**
+ * Whether this browser signed in earlier. The session is in HttpOnly cookies that scripts cannot read, so this
+ * only decides what to show first; it grants nothing.
+ */
+export function wasSignedIn(): boolean {
+  try {
+    return localStorage.getItem(SIGNED_IN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function rememberSignedIn(signedIn: boolean): void {
+  try {
+    if (signedIn) localStorage.setItem(SIGNED_IN_KEY, '1');
+    else localStorage.removeItem(SIGNED_IN_KEY);
+  } catch {
+    // Storage is blocked: the page shows "Log In", and the session itself still works.
+  }
+}
+
 export async function loginUser(email: string, password: string): Promise<{ user: AnvilUser }> {
-  return apiRequest<{ user: AnvilUser }>('/api/auth/login', {
+  const result = await apiRequest<{ user: AnvilUser }>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify({
       email: email.trim(),
@@ -175,18 +198,30 @@ export async function loginUser(email: string, password: string): Promise<{ user
       device_info: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 120) : 'Web Browser',
     }),
   });
+  rememberSignedIn(true);
+  return result;
 }
 
 export async function getCurrentUser(): Promise<AnvilUser> {
-  return apiRequest<AnvilUser>('/api/auth/me', {}, true);
+  try {
+    const user = await apiRequest<AnvilUser>('/api/auth/me', {}, true);
+    rememberSignedIn(true);
+    return user;
+  } catch (err) {
+    // Only a refusal means signed out; the server may just be unreachable.
+    if (err instanceof ApiError && err.status === 401) rememberSignedIn(false);
+    throw err;
+  }
 }
 
 export async function logoutUser(): Promise<void> {
   await apiRequest<void>('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
+  rememberSignedIn(false);
 }
 
 export async function logoutAllSessions(): Promise<void> {
   await apiRequest<void>('/api/auth/logout-all', { method: 'POST' }, true);
+  rememberSignedIn(false);
 }
 
 export async function listActiveSessions(): Promise<ActiveSession[]> {

@@ -11,6 +11,7 @@ import {
   getAuthSource,
   getCurrentUser,
   loginUser,
+  wasSignedIn,
   getOAuthUrl,
 } from '../services/authService';
 import { afterLoginPath, authQuery, returnToExtension } from '../services/extensionBridge';
@@ -38,12 +39,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
   const sourceSuffix = authQuery();
   const [signedInUser, setSignedInUser] = useState<AnvilUser | null>(null);
 
-  // Opened by the extension while already logged in here: offer to continue without a password.
+  // Already logged in here: go on without a password. For the extension, ask first which account to connect.
   useEffect(() => {
-    if (!isExtensionSource) return;
+    if (!isExtensionSource && !wasSignedIn()) return;
     let active = true;
     getCurrentUser().then(
-      (u) => active && setSignedInUser(u),
+      (u) => {
+        if (!active) return;
+        if (isExtensionSource) setSignedInUser(u);
+        else onNavigate(afterLoginPath());
+      },
       () => undefined
     );
     return () => {

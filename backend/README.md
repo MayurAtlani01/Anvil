@@ -146,7 +146,7 @@ The test suite validates:
 | `VITE_ANVIL_EXTENSION_ID` | Same as `EXTENSION_IDS` |
 
 5. Deploy, then open `/health/ready`: every check must be `ok`, and storage `cloudinary`.
-6. Build the extension with `VITE_API_BASE_URL=<website address>`.
+6. Build the extension (`npm run build` in `frontend/`); it uses the live site.
 
 ---
 
@@ -154,8 +154,7 @@ The test suite validates:
 
 1. Start this server on `http://127.0.0.1:8000`, and the website with `npm run dev` in `anvil-website/`
    (`http://localhost:3000`).
-2. Build the extension with `npm run build` in `frontend/` and load `frontend/dist` in `chrome://extensions`.
+2. Build the extension with `VITE_API_BASE_URL=http://127.0.0.1:8000` in `frontend/` (`npm run build`) and load `frontend/dist` in `chrome://extensions`.
 3. Open the side panel and choose **Sign In**. The website opens, and the extension connects when you log in.
 
-The extension uses `http://127.0.0.1:8000` unless `VITE_API_BASE_URL` or **Settings > Backend API URL** says
-otherwise.
+A built extension uses the live site unless `VITE_API_BASE_URL` or **Settings > Backend API URL** says otherwise.
