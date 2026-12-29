@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { ApiError, logoutUser } from '@/features/auth/services/authService';
+import { ApiError } from '@/features/auth/services/authService';
 import { getWorkspaceId, setWorkspaceId, studioApi } from '@/studio/services/studioApi';
 import { clearSubjectFromCachedEntities } from '@/studio/utils/studioReliability';
 import type {
@@ -51,13 +51,12 @@ interface StudioStoreState {
 
   setActiveNav: (nav: NavPageId) => void;
   setStudioStep: (step: StudioWorkflowStep) => void;
-  setActiveExamId: (examId: string | null) => void;
-  setActiveAttemptId: (attemptId: string | null) => void;
-  clearError: () => void;
+  newPaper: () => void;
+  openPaper: (examId: string) => void;
+  openAttempt: (attempt: ExamAttempt) => void;
 
   bootstrap: () => Promise<void>;
   refreshAll: () => Promise<void>;
-  logoutUser: () => Promise<void>;
   upsertExam: (exam: GeneratedExam) => void;
   upsertAttempt: (attempt: ExamAttempt) => void;
   upsertResource: (resource: StudioResource) => void;
@@ -78,8 +77,6 @@ function readInitialNavigationFromUrl(): { nav: NavPageId; subjectHint: string |
     'resources',
     'pyq-explorer',
     'history',
-    'analytics',
-    'settings',
   ];
   const nav: NavPageId =
     sectionParam && validNavs.includes(sectionParam)
@@ -111,9 +108,23 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     set({ activeNav });
   },
   setStudioStep: (studioStep) => set({ studioStep }),
-  setActiveExamId: (activeExamId) => set({ activeExamId }),
-  setActiveAttemptId: (activeAttemptId) => set({ activeAttemptId }),
-  clearError: () => set({ errorMessage: null }),
+  newPaper: () => {
+    set({ studioStep: 'configure' });
+    get().setActiveNav('studio');
+  },
+  openPaper: (activeExamId) => {
+    set({ activeExamId, studioStep: 'paper' });
+    get().setActiveNav('studio');
+  },
+  openAttempt: (attempt) => {
+    set({
+      activeExamId: attempt.examId,
+      activeAttemptId: attempt.id,
+      studioStep:
+        attempt.status === 'evaluated' ? 'results' : attempt.submissionMode === 'handwritten_pdf' ? 'handwritten' : 'exam',
+    });
+    get().setActiveNav('studio');
+  },
 
   bootstrap: async () => {
     set({ isBootstrapping: true, errorMessage: null });
@@ -173,15 +184,9 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
       set({ subjects, resources, exams, attempts, analytics });
     } catch (err) {
       set({
-        errorMessage: err instanceof Error ? err.message : 'Failed to refresh workspace.',
+        errorMessage: err instanceof Error ? err.message : 'Could not refresh.',
       });
     }
-  },
-
-  logoutUser: async () => {
-    await logoutUser();
-    setWorkspaceId('');
-    set({ ...NO_USER_DATA, authRequired: true });
   },
 
   upsertExam: (exam) =>

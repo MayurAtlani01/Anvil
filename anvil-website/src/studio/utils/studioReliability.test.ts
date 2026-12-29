@@ -5,7 +5,6 @@ import {
   clearSubjectFromCachedEntities,
   fetchAllPaginated,
   runMappingThenEvaluate,
-  SETTINGS_AUTH_GUIDANCE,
   validateClientPdfSize,
 } from './studioReliability.ts';
 
@@ -81,7 +80,6 @@ test('BUG-022F clears stale subjectId across cached resources and exams when sub
   assert.equal(next.resources[1].subjectId, 's2');
   assert.equal(next.exams[0].subjectId, null);
   assert.equal(next.exams[1].subjectId, 's2');
-  assert.doesNotMatch(SETTINGS_AUTH_GUIDANCE, /Keep the same Workspace Key to access your data/i);
 });
 
 test('BUG-026 validates client PDF size limit before upload', () => {

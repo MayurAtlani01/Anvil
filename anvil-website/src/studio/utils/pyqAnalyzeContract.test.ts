@@ -126,6 +126,6 @@ describe('BUG-002 Web PYQ Explorer API Contract', () => {
       ],
     });
     assert.equal(ok.tone, 'ok');
-    assert.match(ok.label, /1 Qs extracted/);
+    assert.match(ok.label, /^1 question$/);
   });
 });

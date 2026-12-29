@@ -1,29 +1,30 @@
 import React, { useState } from 'react';
+import { Eye, Loader2, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import {
-  AlertTriangle,
-  CheckCircle2,
-  Eye,
-  FileText,
-  FolderPlus,
-  Loader2,
-  Plus,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+  Button,
+  Chip,
+  Empty,
+  Field,
+  H2,
+  IconButton,
+  INPUT,
+  Modal,
+  More,
+  Notice,
+  Panel,
+  Title,
+} from '@/studio/components/ui';
 import { studioApi } from '@/studio/services/studioApi';
 import { useStudioStore } from '@/studio/store/useStudioStore';
-import {
-  buildResourceMetadataPatch,
-  validateClientPdfSize,
-} from '@/studio/utils/studioReliability';
+import { buildResourceMetadataPatch, validateClientPdfSize } from '@/studio/utils/studioReliability';
 import type { ResourceType, StudioResource } from '@/studio/types/studio';
 
-const RESOURCE_TYPE_LABELS: Record<ResourceType, string> = {
-  syllabus: 'University Syllabus',
-  pyq: 'Previous Year Paper (PYQ)',
-  question_bank: 'Question Bank',
-  notes: 'Lecture Notes',
-  study_material: 'Study Material',
+const TYPE_LABELS: Record<ResourceType, string> = {
+  study_material: 'Study material',
+  notes: 'Notes',
+  pyq: 'Past paper',
+  question_bank: 'Question bank',
+  syllabus: 'Syllabus',
 };
 
 function formatFileSize(bytes: number): string {
@@ -59,6 +60,7 @@ export const MyResourcesPage: React.FC = () => {
   const [newSubjectName, setNewSubjectName] = useState('');
   const [newSubjectCode, setNewSubjectCode] = useState('');
   const [creatingSubject, setCreatingSubject] = useState(false);
+  const [addingSubject, setAddingSubject] = useState(false);
 
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
   const [resourceType, setResourceType] = useState<ResourceType>('study_material');
@@ -74,14 +76,12 @@ export const MyResourcesPage: React.FC = () => {
   const [uploadStatusMsg, setUploadStatusMsg] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const [filterSubject, setFilterSubject] = useState<string>('all');
   const [editingResource, setEditingResource] = useState<StudioResource | null>(null);
   const [editYear, setEditYear] = useState('');
   const [editUniversity, setEditUniversity] = useState('');
   const [editChapters, setEditChapters] = useState('');
 
-  const handleCreateSubject = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateSubject = async () => {
     if (!newSubjectName.trim()) return;
     setCreatingSubject(true);
     setLocalError(null);
@@ -94,9 +94,10 @@ export const MyResourcesPage: React.FC = () => {
       setSelectedSubjectId(created.id);
       setNewSubjectName('');
       setNewSubjectCode('');
+      setAddingSubject(false);
       void refreshAll();
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Failed to create subject.');
+      setLocalError(err instanceof Error ? err.message : 'Could not add the subject.');
     } finally {
       setCreatingSubject(false);
     }
@@ -133,7 +134,7 @@ export const MyResourcesPage: React.FC = () => {
 
     for (let i = 0; i < pendingFiles.length; i += 1) {
       const file = pendingFiles[i];
-      setUploadStatusMsg(`Uploading & extracting ${i + 1} of ${pendingFiles.length}: ${file.name}`);
+      setUploadStatusMsg(`Reading ${i + 1} of ${pendingFiles.length}…`);
       try {
         const res = await studioApi.uploadResource({
           file,
@@ -155,7 +156,7 @@ export const MyResourcesPage: React.FC = () => {
     }
 
     setUploadStatusMsg(
-      successCount > 0 ? `Uploaded ${successCount} resource(s). Review detected metadata below.` : null
+      successCount > 0 ? `${successCount} PDF${successCount === 1 ? '' : 's'} added.` : null
     );
     setPendingFiles([]);
     setUploading(false);
@@ -172,7 +173,7 @@ export const MyResourcesPage: React.FC = () => {
         activeBlobUrlsRef.current = activeBlobUrlsRef.current.filter((u) => u !== blobUrl);
       }, 60_000);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Failed to open PDF preview.');
+      setLocalError(err instanceof Error ? err.message : 'Could not open this PDF.');
     }
   };
 
@@ -198,186 +199,115 @@ export const MyResourcesPage: React.FC = () => {
       upsertResource(updated);
       setEditingResource(null);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Failed to update metadata.');
+      setLocalError(err instanceof Error ? err.message : 'Could not save the details.');
     }
   };
 
-  const filteredResources = resources.filter(
-    (r) => filterSubject === 'all' || r.subjectId === filterSubject
-  );
+  const handleDeleteSubject = async (id: string) => {
+    if (deletingSubjectId || !window.confirm('Delete this subject?')) return;
+    setDeletingSubjectId(id);
+    setLocalError(null);
+    try {
+      await studioApi.deleteSubject(id);
+      removeSubject(id);
+      setSelectedSubjectId('');
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Could not delete the subject.');
+    } finally {
+      setDeletingSubjectId(null);
+    }
+  };
+
+  const handleDeleteResource = async (id: string) => {
+    if (deletingResourceId || !window.confirm('Delete this PDF?')) return;
+    setDeletingResourceId(id);
+    setLocalError(null);
+    try {
+      await studioApi.deleteResource(id);
+      removeResource(id);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Could not delete this PDF.');
+    } finally {
+      setDeletingResourceId(null);
+    }
+  };
+
+  const selectedSubject = subjects.find((s) => s.id === selectedSubjectId);
+  // The chosen subject also filters the list.
+  const shown = resources.filter((r) => !selectedSubjectId || r.subjectId === selectedSubjectId);
 
   return (
-    <div className="space-y-6">
-      {localError && (
-        <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-200">
-          {localError}
-        </div>
-      )}
+    <>
+      <Title lead="Your" word="PDFs.">
+        Papers are made from what you add here.
+      </Title>
+      {localError && <Notice>{localError}</Notice>}
 
-      {/* Subject Manager */}
-      <div className="rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-white flex items-center gap-2">
-            <FolderPlus className="w-4 h-4 text-[#34D399]" />
-            <span>Subjects</span>
-          </h2>
-          <span className="text-xs text-[#9CA3AF]">{subjects.length} subject(s)</span>
-        </div>
-
-        <form onSubmit={handleCreateSubject} className="flex flex-col sm:flex-row gap-2.5">
-          <input
-            type="text"
-            value={newSubjectName}
-            onChange={(e) => setNewSubjectName(e.target.value)}
-            placeholder="Subject name (e.g. Data Structures & Algorithms)"
-            className="flex-1 rounded-xl bg-[#171B22] border border-[#252A34] px-3.5 py-2 text-xs text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#34D399]"
-          />
-          <input
-            type="text"
-            value={newSubjectCode}
-            onChange={(e) => setNewSubjectCode(e.target.value)}
-            placeholder="Code (optional, e.g. CS301)"
-            className="sm:w-44 rounded-xl bg-[#171B22] border border-[#252A34] px-3.5 py-2 text-xs text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#34D399]"
-          />
-          <button
-            type="submit"
-            disabled={creatingSubject || !newSubjectName.trim()}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#34D399] text-[#0B0D10] text-xs font-bold hover:opacity-90 disabled:opacity-50"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Subject</span>
-          </button>
-        </form>
-
-        {subjects.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {subjects.map((subj) => (
-              <div
-                key={subj.id}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#171B22] border border-[#252A34] px-3 py-1.5 text-xs"
+      <Panel className="space-y-6">
+        <div className="space-y-3">
+          <H2>Subject</H2>
+          <div className="flex flex-wrap items-center gap-2">
+            {subjects.map((s) => (
+              <Chip key={s.id} on={s.id === selectedSubjectId} onClick={() => setSelectedSubjectId(s.id === selectedSubjectId ? '' : s.id)}>
+                {s.name}
+              </Chip>
+            ))}
+            {subjects.length > 0 && !addingSubject && (
+              <Button look="quiet" className="h-11 px-3" onClick={() => setAddingSubject(true)}>
+                <Plus className="w-4 h-4" /> New
+              </Button>
+            )}
+            {selectedSubject && (
+              <IconButton
+                title={`Delete ${selectedSubject.name}`}
+                disabled={deletingSubjectId === selectedSubject.id}
+                onClick={() => void handleDeleteSubject(selectedSubject.id)}
               >
-                <span className="font-medium text-white">{subj.name}</span>
-                {subj.code && <span className="text-[10px] font-mono text-[#9CA3AF]">{subj.code}</span>}
-                <button
-                  type="button"
-                  disabled={deletingSubjectId === subj.id}
-                  onClick={async () => {
-                    if (deletingSubjectId) return;
-                    setDeletingSubjectId(subj.id);
-                    setLocalError(null);
-                    try {
-                      await studioApi.deleteSubject(subj.id);
-                      removeSubject(subj.id);
-                    } catch (err) {
-                      setLocalError(
-                        err instanceof Error ? err.message : 'Failed to delete subject.'
-                      );
-                    } finally {
-                      setDeletingSubjectId(null);
-                    }
-                  }}
-                  className="text-[#6B7280] hover:text-rose-400 disabled:opacity-40"
-                  title="Delete subject"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
+                <Trash2 className="w-4 h-4" />
+              </IconButton>
+            )}
+          </div>
+          {(addingSubject || subjects.length === 0) && (
+            <form
+              className="flex gap-2 max-w-lg"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleCreateSubject();
+              }}
+            >
+              <input
+                value={newSubjectName}
+                onChange={(e) => setNewSubjectName(e.target.value)}
+                placeholder="Subject name"
+                aria-label="Subject name"
+                className={INPUT}
+              />
+              <input
+                value={newSubjectCode}
+                onChange={(e) => setNewSubjectCode(e.target.value)}
+                placeholder="Code"
+                aria-label="Subject code (optional)"
+                className={`${INPUT} max-w-24`}
+              />
+              <Button type="submit" className="h-12" disabled={creatingSubject || !newSubjectName.trim()}>
+                Add
+              </Button>
+            </form>
+          )}
+        </div>
+
+        <div className="space-y-3">
+          <H2>What is it?</H2>
+          <div className="flex flex-wrap gap-2">
+            {(Object.keys(TYPE_LABELS) as ResourceType[]).map((type) => (
+              <Chip key={type} on={type === resourceType} onClick={() => setResourceType(type)}>
+                {TYPE_LABELS[type]}
+              </Chip>
             ))}
           </div>
-        )}
-      </div>
-
-      {/* Multi-PDF Upload Dropzone */}
-      <div className="rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-4">
-        <div>
-          <h2 className="text-sm font-bold text-white">Upload Study PDFs</h2>
-          <p className="text-xs text-[#9CA3AF] mt-0.5">
-            Upload syllabus PDFs, PYQs, lecture notes, or question banks. Text and chapters are parsed automatically.
-          </p>
         </div>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-[11px] text-[#9CA3AF] mb-1">Subject</label>
-            <select
-              value={selectedSubjectId}
-              onChange={(e) => setSelectedSubjectId(e.target.value)}
-              className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-2 text-xs text-white"
-            >
-              <option value="">Unassigned Subject</option>
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] text-[#9CA3AF] mb-1">Resource Type</label>
-            <select
-              value={resourceType}
-              onChange={(e) => setResourceType(e.target.value as ResourceType)}
-              className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-2 text-xs text-white"
-            >
-              {Object.entries(RESOURCE_TYPE_LABELS).map(([k, label]) => (
-                <option key={k} value={k}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] text-[#9CA3AF] mb-1">University / Board (Optional)</label>
-            <input
-              type="text"
-              value={university}
-              onChange={(e) => setUniversity(e.target.value)}
-              placeholder="e.g. Mumbai University"
-              className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-2 text-xs text-white"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="block text-[11px] text-[#9CA3AF] mb-1">Year</label>
-              <input
-                type="number"
-                value={examYear}
-                onChange={(e) => setExamYear(e.target.value)}
-                placeholder="2024"
-                className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-2.5 py-2 text-xs text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-[#9CA3AF] mb-1">Paper Code</label>
-              <input
-                type="text"
-                value={paperCode}
-                onChange={(e) => setPaperCode(e.target.value)}
-                placeholder="CSC402"
-                className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-2.5 py-2 text-xs text-white"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="grid sm:grid-cols-2 gap-3">
-          <input
-            type="text"
-            value={course}
-            onChange={(e) => setCourse(e.target.value)}
-            placeholder="Course / Branch (optional, e.g. B.E. Computer Engineering)"
-            className="rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-2 text-xs text-white"
-          />
-          <input
-            type="text"
-            value={semester}
-            onChange={(e) => setSemester(e.target.value)}
-            placeholder="Semester (optional, e.g. Sem IV)"
-            className="rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-2 text-xs text-white"
-          />
-        </div>
-
-        <div
+        <label
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);
@@ -388,262 +318,128 @@ export const MyResourcesPage: React.FC = () => {
             setIsDragging(false);
             handleAddFiles(e.dataTransfer.files);
           }}
-          className={`rounded-2xl border-2 border-dashed p-6 text-center transition-colors ${
-            isDragging
-              ? 'border-[#34D399] bg-[#34D399]/10'
-              : 'border-[#252A34] bg-[#171B22]/60 hover:border-[#353C4A]'
+          className={`block rounded-3xl border-2 border-dashed p-8 text-center cursor-pointer transition-colors focus-within:border-[#FF6B5A] ${
+            isDragging ? 'border-[#FF6B5A] bg-[#FF6B5A]/10' : 'border-[#3A3A3A] hover:border-[#FF6B5A]/60'
           }`}
         >
-          <Upload className="w-7 h-7 text-[#34D399] mx-auto mb-2" />
-          <div className="text-xs font-semibold text-white">
-            Drag & drop PDF files here, or{' '}
-            <label className="text-[#34D399] underline cursor-pointer">
-              browse files
-              <input
-                type="file"
-                accept=".pdf,application/pdf"
-                multiple
-                className="hidden"
-                onChange={(e) => handleAddFiles(e.target.files)}
-              />
-            </label>
-          </div>
-          <p className="text-[11px] text-[#6B7280] mt-1">
-            Supports multiple PDFs (up to {maxMb} MB each). Files are stored privately in workspace storage.
-          </p>
-        </div>
+          <Upload className="w-8 h-8 mx-auto mb-3 text-[#FF6B5A]" />
+          <span className="block font-extrabold tracking-tight text-xl">Drop PDFs here</span>
+          <span className="block text-sm text-[#A7A7A7] mt-1">or click to choose · up to {maxMb} MB each</span>
+          <input
+            type="file"
+            accept=".pdf,application/pdf"
+            multiple
+            className="sr-only"
+            onChange={(e) => {
+              handleAddFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+        </label>
 
         {pendingFiles.length > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-white">
-                Ready to Upload ({pendingFiles.length})
-              </span>
-              <button
-                type="button"
-                onClick={handleUploadBatch}
-                disabled={uploading}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#34D399] text-[#0B0D10] text-xs font-bold hover:opacity-90 disabled:opacity-50"
-              >
-                {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                <span>{uploading ? 'Processing...' : 'Upload & Extract'}</span>
-              </button>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-2">
-              {pendingFiles.map((f, idx) => (
-                <div
-                  key={`${f.name}-${idx}`}
-                  className="rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-2 flex items-center justify-between text-xs"
-                >
-                  <span className="truncate text-white">{f.name}</span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[11px] text-[#9CA3AF]">{formatFileSize(f.size)}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingFiles((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      className="text-[#6B7280] hover:text-rose-400"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {uploadStatusMsg && (
-          <div className="text-xs text-[#34D399] font-medium">{uploadStatusMsg}</div>
-        )}
-      </div>
-
-      {/* Saved Resources List */}
-      <div className="rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="text-sm font-bold text-white">Saved Study Library ({filteredResources.length})</h2>
-          <select
-            value={filterSubject}
-            onChange={(e) => setFilterSubject(e.target.value)}
-            className="rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-1.5 text-xs text-white"
-          >
-            <option value="all">All Subjects</option>
-            {subjects.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {filteredResources.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[#252A34] p-8 text-center text-xs text-[#9CA3AF]">
-            No study PDFs uploaded yet. Add syllabus, lecture notes, or PYQ papers above.
-          </div>
-        ) : (
           <div className="space-y-3">
-            {filteredResources.map((res) => {
-              const subj = subjects.find((s) => s.id === res.subjectId);
-              return (
-                <div
-                  key={res.id}
-                  className="rounded-xl bg-[#171B22] border border-[#252A34] p-4 space-y-2.5"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <FileText className="w-4 h-4 text-[#34D399] shrink-0" />
-                        <span className="text-sm font-semibold text-white truncate">{res.filename}</span>
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#1D222B] border border-[#252A34] text-[#9CA3AF]">
-                          {RESOURCE_TYPE_LABELS[res.resourceType] || res.resourceType}
-                        </span>
-                        {res.extractionStatus === 'scanned' ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                            <AlertTriangle className="w-3 h-3" />
-                            Scanned PDF
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[#34D399]/15 text-[#34D399]">
-                            <CheckCircle2 className="w-3 h-3" />
-                            Extracted ({res.pageCount}p)
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-[#9CA3AF] flex flex-wrap gap-x-3 gap-y-1">
-                        <span>{formatFileSize(res.fileSizeBytes)}</span>
-                        {subj && <span>Subject: {subj.name}</span>}
-                        {res.examYear && <span>Year: {res.examYear}</span>}
-                        {res.university && <span>University: {res.university}</span>}
-                        <span>{res.extractedChapters.length} chapters detected</span>
-                        <span>{res.extractedQuestions.length} questions parsed</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handlePreviewPdf(res.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1D222B] border border-[#252A34] text-[11px] text-[#E5E7EB] hover:border-[#34D399]/50"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>View PDF</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openMetadataEditor(res)}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#1D222B] border border-[#252A34] text-[11px] text-[#E5E7EB] hover:border-[#34D399]/50"
-                      >
-                        {res.metadataConfirmed ? 'Edit Metadata' : 'Confirm Metadata'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={deletingResourceId === res.id}
-                        onClick={async () => {
-                          if (deletingResourceId) return;
-                          setDeletingResourceId(res.id);
-                          setLocalError(null);
-                          try {
-                            await studioApi.deleteResource(res.id);
-                            removeResource(res.id);
-                          } catch (err) {
-                            setLocalError(
-                              err instanceof Error ? err.message : 'Failed to delete resource.'
-                            );
-                          } finally {
-                            setDeletingResourceId(null);
-                          }
-                        }}
-                        className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40"
-                        title="Delete resource"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {res.extractionWarnings.length > 0 && (
-                    <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
-                      {res.extractionWarnings.join(' ')}
-                    </div>
-                  )}
-
-                  {res.extractedChapters.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {res.extractedChapters.slice(0, 8).map((ch, idx) => (
-                        <span
-                          key={idx}
-                          className="text-[10px] px-2 py-0.5 rounded bg-[#12151A] border border-[#252A34] text-[#9CA3AF]"
-                        >
-                          {ch}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            <ul className="text-sm divide-y divide-[#2A2A2A]">
+              {pendingFiles.map((f, idx) => (
+                <li key={`${f.name}-${idx}`} className="flex items-center gap-3 py-1">
+                  <span className="flex-1 truncate">{f.name}</span>
+                  <span className="text-[#A7A7A7]">{formatFileSize(f.size)}</span>
+                  <IconButton
+                    title={`Remove ${f.name}`}
+                    disabled={uploading}
+                    onClick={() => setPendingFiles((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <X className="w-4 h-4" />
+                  </IconButton>
+                </li>
+              ))}
+            </ul>
+            <More label="Add details (optional)">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <Field label="University">
+                  <input value={university} onChange={(e) => setUniversity(e.target.value)} className={INPUT} />
+                </Field>
+                <Field label="Course">
+                  <input value={course} onChange={(e) => setCourse(e.target.value)} className={INPUT} />
+                </Field>
+                <Field label="Semester">
+                  <input value={semester} onChange={(e) => setSemester(e.target.value)} className={INPUT} />
+                </Field>
+                <Field label="Year">
+                  <input type="number" value={examYear} onChange={(e) => setExamYear(e.target.value)} className={INPUT} />
+                </Field>
+                <Field label="Paper code">
+                  <input value={paperCode} onChange={(e) => setPaperCode(e.target.value)} className={INPUT} />
+                </Field>
+              </div>
+            </More>
+            <Button onClick={() => void handleUploadBatch()} disabled={uploading}>
+              {uploading && <Loader2 className="w-4 h-4 animate-spin" />}
+              {uploading ? uploadStatusMsg : `Upload ${pendingFiles.length} PDF${pendingFiles.length === 1 ? '' : 's'}`}
+            </Button>
           </div>
         )}
-      </div>
+        {!uploading && uploadStatusMsg && (
+          <p role="status" className="text-sm font-semibold text-[#34D399]">
+            {uploadStatusMsg}
+          </p>
+        )}
+      </Panel>
 
-      {/* Metadata Edit Modal */}
-      {editingResource && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-4">
-            <h3 className="text-sm font-bold text-white">
-              Review Detected Metadata — {editingResource.filename}
-            </h3>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-[11px] text-[#9CA3AF] mb-1">University / Board</label>
-                <input
-                  type="text"
-                  value={editUniversity}
-                  onChange={(e) => setEditUniversity(e.target.value)}
-                  className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-2 text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#9CA3AF] mb-1">Examination Year</label>
-                <input
-                  type="number"
-                  value={editYear}
-                  onChange={(e) => setEditYear(e.target.value)}
-                  className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-2 text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#9CA3AF] mb-1">
-                  Detected Chapters / Units (comma-separated)
-                </label>
-                <textarea
-                  rows={3}
-                  value={editChapters}
-                  onChange={(e) => setEditChapters(e.target.value)}
-                  className="w-full rounded-xl bg-[#171B22] border border-[#252A34] px-3 py-2 text-xs text-white"
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingResource(null)}
-                className="px-3.5 py-2 rounded-xl bg-[#171B22] border border-[#252A34] text-xs text-[#9CA3AF]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveMetadata}
-                className="px-4 py-2 rounded-xl bg-[#34D399] text-[#0B0D10] text-xs font-bold"
-              >
-                Save & Confirm
-              </button>
-            </div>
-          </div>
-        </div>
+      {shown.length === 0 ? (
+        <Empty>{selectedSubject ? `No PDFs in ${selectedSubject.name} yet.` : 'No PDFs yet.'}</Empty>
+      ) : (
+        <ul className="space-y-3">
+          {shown.map((res) => {
+            const facts = [
+              subjects.find((s) => s.id === res.subjectId)?.name,
+              TYPE_LABELS[res.resourceType] || res.resourceType,
+              res.examYear,
+              `${res.pageCount} page${res.pageCount === 1 ? '' : 's'}`,
+            ].filter(Boolean);
+            return (
+              <li key={res.id} className="rounded-3xl bg-[#1B1B1B]/80 border border-[#2A2A2A] px-5 py-4">
+                <div className="flex items-center gap-1">
+                  <div className="flex-1 min-w-0 pr-2">
+                    <h3 className="font-bold truncate">{res.filename}</h3>
+                    <p className="text-sm text-[#A7A7A7] truncate">{facts.join(' · ')}</p>
+                  </div>
+                  <IconButton title="View PDF" onClick={() => void handlePreviewPdf(res.id)}>
+                    <Eye className="w-4 h-4" />
+                  </IconButton>
+                  <IconButton title="Edit details" onClick={() => openMetadataEditor(res)}>
+                    <Pencil className="w-4 h-4" />
+                  </IconButton>
+                  <IconButton title="Delete PDF" disabled={deletingResourceId === res.id} onClick={() => void handleDeleteResource(res.id)}>
+                    <Trash2 className="w-4 h-4" />
+                  </IconButton>
+                </div>
+                {res.extractionWarnings.length > 0 && <p className="mt-2 text-sm text-amber-300">{res.extractionWarnings.join(' ')}</p>}
+              </li>
+            );
+          })}
+        </ul>
       )}
-    </div>
+
+      {editingResource && (
+        <Modal title="Edit details" onClose={() => setEditingResource(null)}>
+          <Field label="University">
+            <input value={editUniversity} onChange={(e) => setEditUniversity(e.target.value)} className={INPUT} />
+          </Field>
+          <Field label="Year">
+            <input type="number" value={editYear} onChange={(e) => setEditYear(e.target.value)} className={INPUT} />
+          </Field>
+          <Field label="Chapters, separated by commas">
+            <textarea rows={3} value={editChapters} onChange={(e) => setEditChapters(e.target.value)} className={`${INPUT} h-auto py-3`} />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button look="plain" onClick={() => setEditingResource(null)}>
+              Cancel
+            </Button>
+            <Button onClick={() => void handleSaveMetadata()}>Save</Button>
+          </div>
+        </Modal>
+      )}
+    </>
   );
 };

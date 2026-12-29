@@ -1,19 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  FileText,
-  Layers,
-  Loader2,
-  Sparkles,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import { Loader2, Upload, X } from 'lucide-react';
+import { Button, H2, IconButton, INPUT, Notice, Panel, Title } from '@/studio/components/ui';
 import { studioApi } from '@/studio/services/studioApi';
 import { useStudioStore } from '@/studio/store/useStudioStore';
-import {
-  buildPyqAnalyzePayload,
-  getPyqDocumentStatusBadge,
-} from '@/studio/utils/pyqAnalyzeContract';
+import { buildPyqAnalyzePayload, getPyqDocumentStatusBadge } from '@/studio/utils/pyqAnalyzeContract';
 import type {
   PyqAiEnrichment,
   PyqExtractedCandidate,
@@ -73,7 +63,7 @@ export const PyqExplorerPage: React.FC = () => {
       } catch (err) {
         updated.push({
           ...doc,
-          error: err instanceof Error ? err.message : 'PDF extraction failed.',
+          error: err instanceof Error ? err.message : 'Could not read this PDF.',
         });
       }
     }
@@ -106,7 +96,7 @@ export const PyqExplorerPage: React.FC = () => {
 
       if (payload.questions.length === 0) {
         setErrorMsg(
-          `Extracted ${allQuestions.length} candidate fragment(s), but none met the minimum 5-character question requirement for AI classification.`
+          'No complete questions were found in these PDFs.'
         );
         return;
       }
@@ -121,8 +111,8 @@ export const PyqExplorerPage: React.FC = () => {
       } catch (err) {
         setErrorMsg(
           err instanceof Error
-            ? `Deterministic extraction succeeded (${allQuestions.length} questions), AI topic grouping unavailable: ${err.message}`
-            : 'AI pattern enrichment unavailable.'
+            ? `Found ${allQuestions.length} questions, but could not group them by topic: ${err.message}`
+            : 'Could not group the questions by topic.'
         );
       } finally {
         setAnalyzingAi(false);
@@ -138,7 +128,7 @@ export const PyqExplorerPage: React.FC = () => {
   const topicStats = useMemo(() => {
     const counts = new Map<string, { topic: string; qCount: number; docIds: Set<string>; years: Record<string, number> }>();
     for (const q of allQuestions) {
-      const topic = enrichments[q.id]?.topic || 'Unclassified';
+      const topic = enrichments[q.id]?.topic || 'Other';
       const entry = counts.get(topic) || {
         topic,
         qCount: 0,
@@ -165,249 +155,173 @@ export const PyqExplorerPage: React.FC = () => {
 
   const filteredQuestions = useMemo(() => {
     if (!selectedTopic) return allQuestions;
-    return allQuestions.filter((q) => (enrichments[q.id]?.topic || 'Unclassified') === selectedTopic);
+    return allQuestions.filter((q) => (enrichments[q.id]?.topic || 'Other') === selectedTopic);
   }, [allQuestions, enrichments, selectedTopic]);
 
+  const busy = processing || analyzingAi;
+  const words = commandWordStats.slice(0, 8);
+
   return (
-    <div className="space-y-6">
-      <div className="rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <Layers className="w-4 h-4 text-[#FF6B5A]" />
-              <span>Multi-PDF PYQ Pattern Explorer</span>
-            </h2>
-            <p className="text-xs text-[#9CA3AF] mt-0.5">
-              Upload multiple previous-year question papers together to analyze recurring topics, year trends, marks, and command words.
-            </p>
-          </div>
-        </div>
+    <>
+      <Title lead="What keeps" word="coming?">
+        Add past papers and see which topics repeat.
+      </Title>
+      {errorMsg && <Notice>{errorMsg}</Notice>}
 
-        {errorMsg && (
-          <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 text-xs text-amber-200">
-            {errorMsg}
-          </div>
-        )}
-
-        <div className="grid sm:grid-cols-2 gap-3">
+      <Panel className="space-y-4">
+        <label
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            handleSelectFiles(e.dataTransfer.files);
+          }}
+          className="block rounded-3xl border-2 border-dashed border-[#3A3A3A] hover:border-[#FF6B5A]/60 focus-within:border-[#FF6B5A] p-8 text-center cursor-pointer transition-colors"
+        >
+          <Upload className="w-8 h-8 mx-auto mb-3 text-[#FF6B5A]" />
+          <span className="block font-extrabold tracking-tight text-xl">Drop past papers here</span>
+          <span className="block text-sm text-[#A7A7A7] mt-1">or click to choose PDFs</span>
           <input
-            type="text"
-            value={subjectName}
-            onChange={(e) => setSubjectName(e.target.value)}
-            placeholder="Subject Name (optional, e.g. Operating Systems)"
-            className="rounded-xl bg-[#171B22] border border-[#252A34] px-3.5 py-2 text-xs text-white"
+            type="file"
+            accept=".pdf,application/pdf"
+            multiple
+            className="sr-only"
+            onChange={(e) => {
+              handleSelectFiles(e.target.files);
+              e.target.value = '';
+            }}
           />
-          <label className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#171B22] hover:bg-[#1D222B] border border-[#252A34] px-4 py-2 text-xs font-semibold text-white cursor-pointer">
-            <Upload className="w-4 h-4 text-[#34D399]" />
-            <span>Select Past Paper PDFs</span>
-            <input
-              type="file"
-              accept=".pdf,application/pdf"
-              multiple
-              className="hidden"
-              onChange={(e) => handleSelectFiles(e.target.files)}
-            />
-          </label>
-        </div>
+        </label>
 
         {docs.length > 0 && (
-          <div className="space-y-2.5">
-            {docs.map((doc) => (
-              <div
-                key={doc.id}
-                className="rounded-xl bg-[#171B22] border border-[#252A34] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-              >
-                <div className="min-w-0 flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-[#34D399] shrink-0" />
-                  <span className="font-medium text-white truncate">{doc.file.name}</span>
-                  {doc.extracted && (() => {
-                    const badge = getPyqDocumentStatusBadge(doc.extracted);
-                    const toneCls =
-                      badge.tone === 'ok'
-                        ? 'bg-[#34D399]/15 text-[#34D399]'
-                        : badge.tone === 'error'
-                        ? 'bg-rose-500/15 text-rose-300'
-                        : 'bg-amber-500/15 text-amber-300';
-                    return (
-                      <span className={`text-[10px] px-2 py-0.5 rounded-full ${toneCls}`}>
-                        {badge.label}
-                      </span>
-                    );
-                  })()}
-                  {doc.error && !doc.extracted && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300">
-                      {doc.error}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <input
-                    type="number"
-                    placeholder="Year"
-                    value={doc.yearInput}
-                    onChange={(e) =>
-                      setDocs((prev) =>
-                        prev.map((d) => (d.id === doc.id ? { ...d, yearInput: e.target.value } : d))
-                      )
-                    }
-                    className="w-20 rounded-lg bg-[#12151A] border border-[#252A34] px-2 py-1 text-xs text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setDocs((prev) => prev.filter((d) => d.id !== doc.id))}
-                    className="p-1 text-[#6B7280] hover:text-rose-400"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-
-            <button
-              type="button"
-              onClick={handleExtractAll}
-              disabled={processing || analyzingAi}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#34D399] text-[#0B0D10] text-xs font-bold hover:opacity-90 disabled:opacity-50"
-            >
-              {(processing || analyzingAi) ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
-              <span>
-                {processing
-                  ? 'Extracting PDFs...'
-                  : analyzingAi
-                  ? 'Analyzing Topic Patterns...'
-                  : 'Extract & Analyze Papers'}
-              </span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {allQuestions.length > 0 && (
-        <div className="grid lg:grid-cols-3 gap-5">
-          {/* Topic Frequency */}
-          <div className="lg:col-span-2 rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">Topic Frequency Across Papers</h3>
-              {selectedTopic && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedTopic(null)}
-                  className="text-xs text-[#34D399] hover:underline"
-                >
-                  Clear filter ({selectedTopic})
-                </button>
-              )}
-            </div>
-            <div className="space-y-2.5">
-              {topicStats.map((t) => {
-                const maxCount = topicStats[0]?.qCount || 1;
+          <>
+            <ul className="divide-y divide-[#2A2A2A] text-sm">
+              {docs.map((doc) => {
+                const badge = doc.extracted && getPyqDocumentStatusBadge(doc.extracted);
+                const problem = doc.error || (badge && badge.tone !== 'ok');
                 return (
-                  <button
-                    key={t.topic}
-                    type="button"
-                    onClick={() => setSelectedTopic(selectedTopic === t.topic ? null : t.topic)}
-                    className={`w-full text-left rounded-xl p-2.5 border transition-colors ${
-                      selectedTopic === t.topic
-                        ? 'bg-[#34D399]/10 border-[#34D399]/40'
-                        : 'bg-[#171B22] border-[#252A34] hover:border-[#353C4A]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-xs mb-1.5">
-                      <span className="font-semibold text-white">{t.topic}</span>
-                      <span className="text-[#9CA3AF]">
-                        {t.qCount} Qs · {t.docIds.size} paper(s)
-                      </span>
+                  <li key={doc.id} className="flex items-center gap-3 py-2">
+                    <div className="flex-1 min-w-0">
+                      <p className="font-semibold truncate">{doc.file.name}</p>
+                      {(badge || doc.error) && (
+                        <p className={problem ? 'text-amber-300' : 'text-[#34D399]'}>{badge ? badge.label : doc.error}</p>
+                      )}
                     </div>
-                    <div className="h-2 rounded-full bg-[#12151A] overflow-hidden">
-                      <div
-                        className="h-full bg-[#34D399]"
-                        style={{ width: `${(t.qCount / maxCount) * 100}%` }}
-                      />
-                    </div>
-                  </button>
+                    <input
+                      type="number"
+                      placeholder="Year"
+                      aria-label={`Year of ${doc.file.name}`}
+                      value={doc.yearInput}
+                      onChange={(e) =>
+                        setDocs((prev) => prev.map((d) => (d.id === doc.id ? { ...d, yearInput: e.target.value } : d)))
+                      }
+                      className={`${INPUT} h-10 max-w-24`}
+                    />
+                    <IconButton
+                      title={`Remove ${doc.file.name}`}
+                      disabled={busy}
+                      onClick={() => setDocs((prev) => prev.filter((d) => d.id !== doc.id))}
+                    >
+                      <X className="w-4 h-4" />
+                    </IconButton>
+                  </li>
                 );
               })}
+            </ul>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <input
+                value={subjectName}
+                onChange={(e) => setSubjectName(e.target.value)}
+                placeholder="Subject (optional)"
+                aria-label="Subject (optional)"
+                className={`${INPUT} sm:max-w-xs`}
+              />
+              <Button onClick={() => void handleExtractAll()} disabled={busy} className="h-12">
+                {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+                {processing ? 'Reading papers…' : analyzingAi ? 'Finding topics…' : 'Find Patterns'}
+              </Button>
             </div>
-          </div>
+          </>
+        )}
+      </Panel>
 
-          {/* Command Words & Groups */}
-          <div className="space-y-5">
-            <div className="rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-3">
-              <h3 className="text-sm font-bold text-white">Command Words</h3>
-              {commandWordStats.length === 0 ? (
-                <p className="text-xs text-[#9CA3AF]">No command words matched.</p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {commandWordStats.map(([cw, cnt]) => (
-                    <span
-                      key={cw}
-                      className="text-xs px-2.5 py-1 rounded-lg bg-[#171B22] border border-[#252A34] text-[#E5E7EB]"
-                    >
-                      {cw} <span className="text-[#34D399] font-mono">×{cnt}</span>
+      {allQuestions.length > 0 && !busy && (
+        <Panel className="space-y-4">
+          <H2>Most asked topics</H2>
+          <ul className="space-y-2">
+            {topicStats.map((t) => {
+              const on = selectedTopic === t.topic;
+              return (
+                <li key={t.topic}>
+                  <button
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setSelectedTopic(on ? null : t.topic)}
+                    className={`w-full text-left rounded-2xl px-4 py-3 border transition cursor-pointer ${
+                      on ? 'border-[#FF6B5A] bg-[#FF6B5A]/10' : 'border-transparent hover:bg-[#222222]'
+                    }`}
+                  >
+                    <span className="flex justify-between gap-3 mb-2 text-sm">
+                      <span className="font-bold truncate">{t.topic}</span>
+                      <span className="text-[#A7A7A7]">{t.qCount}×</span>
                     </span>
-                  ))}
-                </div>
-              )}
-            </div>
+                    <span className="block h-2 rounded-full bg-[#2A2A2A] overflow-hidden">
+                      <span
+                        className="block h-full rounded-full bg-[#FF6B5A]"
+                        style={{ width: `${(t.qCount / (topicStats[0]?.qCount || 1)) * 100}%` }}
+                      />
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {words.length > 0 && (
+            <p className="text-sm text-[#A7A7A7]">
+              Questions often say: <span className="text-[#F5F5F5]">{words.map(([word, n]) => `${word} (${n})`).join(', ')}</span>
+            </p>
+          )}
+        </Panel>
+      )}
 
-            {groups.length > 0 && (
-              <div className="rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-3">
-                <h3 className="text-sm font-bold text-white">Repeated / Related Concepts</h3>
-                <div className="space-y-2.5">
-                  {groups.map((grp) => (
-                    <div
-                      key={grp.groupId}
-                      className="rounded-xl bg-[#171B22] border border-[#252A34] p-3 text-xs space-y-1"
-                    >
-                      <div className="font-semibold text-[#34D399]">{grp.conceptLabel}</div>
-                      <p className="text-[#9CA3AF] leading-relaxed">{grp.rationale}</p>
-                      <div className="text-[10px] text-[#6B7280] uppercase">
-                        {grp.matchKind.replace('_', ' ')} · {grp.questionIds.length} questions
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+      {groups.length > 0 && !busy && (
+        <Panel className="space-y-4">
+          <H2>Asked again and again</H2>
+          <ul className="space-y-4">
+            {groups.map((grp) => (
+              <li key={grp.groupId}>
+                <p className="font-bold">
+                  {grp.conceptLabel} <span className="text-[#FF6B5A]">{grp.questionIds.length}×</span>
+                </p>
+                <p className="text-sm text-[#A7A7A7]">{grp.rationale}</p>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+
+      {filteredQuestions.length > 0 && !busy && (
+        <Panel className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <H2>{selectedTopic || 'All questions'}</H2>
+            {selectedTopic && (
+              <Button look="quiet" onClick={() => setSelectedTopic(null)}>
+                Show all
+              </Button>
             )}
           </div>
-        </div>
-      )}
-
-      {/* Extracted Questions Table */}
-      {filteredQuestions.length > 0 && (
-        <div className="rounded-2xl bg-[#12151A] border border-[#252A34] p-5 space-y-3">
-          <h3 className="text-sm font-bold text-white">
-            Extracted PYQ Evidence ({filteredQuestions.length})
-          </h3>
-          <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+          <ul className="divide-y divide-[#2A2A2A]">
             {filteredQuestions.map((q) => (
-              <div
-                key={q.id}
-                className="rounded-xl bg-[#171B22] border border-[#252A34] p-3 text-xs space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
-                  <span>
-                    {q.sourceFilename} · p.{q.pageNumber}
-                    {q.questionNumber ? ` · Q${q.questionNumber}` : ''}
-                    {q.examYear ? ` · ${q.examYear}` : ''}
-                    {q.marks ? ` · ${q.marks} Marks` : ''}
-                  </span>
-                  {q.needsReview && (
-                    <span className="inline-flex items-center gap-1 text-amber-300">
-                      <AlertTriangle className="w-3 h-3" /> Low confidence
-                    </span>
-                  )}
-                </div>
-                <p className="text-[#F3F4F6] leading-relaxed">{q.originalText}</p>
-              </div>
+              <li key={q.id} className="py-3">
+                <p className="leading-relaxed">{q.originalText}</p>
+                <p className="text-sm text-[#A7A7A7] mt-1">
+                  {[q.examYear, q.marks && `${q.marks} marks`, `${q.sourceFilename}, page ${q.pageNumber}`].filter(Boolean).join(' · ')}
+                  {q.needsReview && <span className="text-amber-300"> · may be misread</span>}
+                </p>
+              </li>
             ))}
-          </div>
-        </div>
+          </ul>
+        </Panel>
       )}
-    </div>
+    </>
   );
 };

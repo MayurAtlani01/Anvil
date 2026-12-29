@@ -85,7 +85,7 @@ export function getPyqDocumentStatusBadge(extracted: PyqPaperExtractResponse): P
   if (extracted.status === 'extracted') {
     return {
       tone: 'ok',
-      label: `${extracted.questions.length} Qs extracted`,
+      label: `${extracted.questions.length} question${extracted.questions.length === 1 ? '' : 's'}`,
     };
   }
   if (extracted.status === 'encrypted') {
@@ -97,11 +97,11 @@ export function getPyqDocumentStatusBadge(extracted: PyqPaperExtractResponse): P
   if (extracted.status === 'error' || extracted.status === 'failed') {
     return {
       tone: 'error',
-      label: 'Extraction error',
+      label: 'Error reading this PDF',
     };
   }
   return {
     tone: 'warn',
-    label: 'Scanned / Low text',
+    label: 'Scanned, hard to read',
   };
 }

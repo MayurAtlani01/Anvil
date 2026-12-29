@@ -3,9 +3,7 @@ export type NavPageId =
   | 'studio'
   | 'resources'
   | 'pyq-explorer'
-  | 'history'
-  | 'analytics'
-  | 'settings';
+  | 'history';
 
 export type StudioWorkflowStep =
   | 'configure'

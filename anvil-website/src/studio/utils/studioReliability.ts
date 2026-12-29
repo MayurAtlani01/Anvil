@@ -82,6 +82,3 @@ export function validateClientPdfSize(
   }
   return { valid: true };
 }
-
-export const SETTINGS_AUTH_GUIDANCE =
-  'Exam Studio subjects, uploaded PDFs, mock exams, and evaluations belong strictly to your authenticated user account and active workspace. Sign in with the same account to access your workspace across sessions.';

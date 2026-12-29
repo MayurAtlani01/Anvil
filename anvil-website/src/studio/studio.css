@@ -1,9 +1,18 @@
+/* Black on white on paper, whatever the screen colours are. */
 @media print {
   .no-print {
     display: none !important;
   }
-  body {
-    background: #ffffff !important;
-    color: #111827 !important;
+  body,
+  .studio,
+  .studio * {
+    background: none !important;
+    color: #111111 !important;
+    border-color: #cccccc !important;
+    box-shadow: none !important;
+  }
+  .studio section,
+  .studio li {
+    break-inside: avoid;
   }
 }
