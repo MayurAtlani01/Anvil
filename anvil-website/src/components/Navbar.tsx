@@ -1,14 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Menu, X, ArrowRight } from 'lucide-react';
+import { Menu, X, ArrowRight } from 'lucide-react';
 
 interface NavbarProps {
   onGetAnvil: () => void;
-  onOpenSearch: () => void;
   onLogin?: () => void;
   onOpenStudio: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch, onLogin, onOpenStudio }) => {
+export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onLogin, onOpenStudio }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -81,18 +80,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch, onLogi
           </button>
         </nav>
 
-        {/* Right Actions Desktop: Search & Get Anvil */}
+        {/* Right Actions Desktop */}
         <div className="hidden md:flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            aria-label="Search features"
-            title="Search (Ctrl+K)"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[#A7A7A7] hover:text-[#F5F5F5] hover:bg-[#1D1D1D] border border-transparent hover:border-[#2A2A2A] transition-all cursor-pointer"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-
           {onLogin && (
             <button
               type="button"
@@ -131,17 +120,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch, onLogi
           </button>
         </div>
 
-        {/* Mobile Action Controls: Quick Search + Hamburger Button */}
+        {/* Mobile Menu Button */}
         <div className="flex md:hidden items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            aria-label="Search features"
-            className="w-10 h-10 rounded-lg bg-[#1D1D1D] border border-[#2A2A2A] flex items-center justify-center text-[#A7A7A7] hover:text-[#F5F5F5] active:bg-[#252525] transition cursor-pointer"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -204,17 +184,6 @@ export const Navbar: React.FC<NavbarProps> = ({ onGetAnvil, onOpenSearch, onLogi
           </nav>
 
           <div className="pt-2 flex flex-col gap-2.5 border-t border-[#222222]">
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                onOpenSearch();
-              }}
-              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#1D1D1D] hover:bg-[#252525] text-[#A7A7A7] hover:text-[#F5F5F5] text-sm flex items-center justify-center gap-2 border border-[#2A2A2A] transition cursor-pointer"
-            >
-              <Search className="w-4 h-4" />
-              <span>Search features (Ctrl+K)</span>
-            </button>
             {onLogin && (
               <button
                 type="button"

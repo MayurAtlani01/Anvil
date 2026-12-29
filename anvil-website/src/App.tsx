@@ -6,7 +6,6 @@ import { HowItWorks } from './components/HowItWorks';
 import { FinalCTA } from './components/FinalCTA';
 import { Footer } from './components/Footer';
 import { GetAnvilModal } from './components/GetAnvilModal';
-import { SearchModal } from './components/SearchModal';
 import { SparkCanvas } from './home/SparkCanvas';
 import './home/home.css';
 import { LoginPage } from './features/auth/pages/LoginPage';
@@ -24,7 +23,6 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' ? window.location.pathname : '/'
   );
   const [isGetAnvilOpen, setIsGetAnvilOpen] = useState(false);
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -44,28 +42,6 @@ export const App: React.FC = () => {
     window.history.pushState({}, '', to);
     setCurrentPath(window.location.pathname);
     window.scrollTo({ top: 0, behavior: 'auto' });
-  };
-
-  useEffect(() => {
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-        e.preventDefault();
-        setIsSearchOpen((prev) => !prev);
-      }
-      if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
-        e.preventDefault();
-        setIsSearchOpen(true);
-      }
-    };
-    window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, []);
-
-  const handleSelectFeatureSection = (targetId: string) => {
-    const el = document.getElementById(targetId);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
-    }
   };
 
   const normalizedPath = currentPath.replace(/\/+$/, '') || '/';
@@ -109,7 +85,6 @@ export const App: React.FC = () => {
       {/* Top Fixed Header Navbar */}
       <Navbar
         onGetAnvil={() => setIsGetAnvilOpen(true)}
-        onOpenSearch={() => setIsSearchOpen(true)}
         onLogin={() => navigate('/login')}
         onOpenStudio={() => navigate('/studio')}
       />
@@ -129,12 +104,6 @@ export const App: React.FC = () => {
       <GetAnvilModal
         isOpen={isGetAnvilOpen}
         onClose={() => setIsGetAnvilOpen(false)}
-      />
-
-      <SearchModal
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
-        onSelectFeature={handleSelectFeatureSection}
       />
     </div>
   );
