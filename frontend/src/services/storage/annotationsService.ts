@@ -17,13 +17,8 @@ export class StorageAnnotationsService implements AnnotationsService {
 
   async list(url?: string): Promise<Annotation[]> {
     const cleanUrl = url !== undefined ? normalizeHttpUrl(url) : undefined;
-    const query = cleanUrl ? `?url=${encodeURIComponent(cleanUrl)}` : '';
-    const apiData = await apiFetch<Annotation[]>(`/api/annotations${query}`);
-    if (apiData !== null) {
-      return apiData;
-    }
-
-    const list = await this.getStored();
+    // Asked on every page, so the page is picked out here: the server never learns which one is open.
+    const list = (await apiFetch<Annotation[]>('/api/annotations')) ?? (await this.getStored());
     if (!cleanUrl) return list;
     return list.filter((a) => urlsMatchExact(a.url, cleanUrl));
   }

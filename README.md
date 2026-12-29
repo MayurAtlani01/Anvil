@@ -221,8 +221,8 @@ anvil-website/
 - In the browser, study data is kept apart for each account and put aside on sign-out. Notes, flashcards, saved pages
   and interview data are also stored on the server for signed-in users. The syllabus, quizzes and other Exam mode data
   exist only in the browser.
-- For signed-in users the extension sends the address of each opened page to the backend, to find the highlights made
-  there. The address is not saved in the database.
+- The extension does not tell the backend which pages are opened. It loads all highlights and finds those for the page
+  in the browser. An address is sent only when something from that page is saved.
 - AI features send their text or file to Google Gemini. In the job interview, Chrome sends the voice to Google to turn
   it into text. The [privacy page](https://anvil-nine-taupe.vercel.app/privacy) explains this to users; keep it up to
   date when a feature handles data in a new way.

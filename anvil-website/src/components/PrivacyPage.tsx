@@ -19,7 +19,7 @@ const SECTIONS: { title: string; points: string[] }[] = [
     title: 'Your study data',
     points: [
       'When you are signed in, we store what you save or make: notes, highlights, flashcards, saved pages with their address, progress, interview questions, answers and reports, resume results, and the files and exams in Exam Studio.',
-      'The extension works on the pages you visit. When you are signed in, it sends the address of each page you open to our server, to find the highlights you made there. We do not save these addresses in our database, but they can appear in the technical logs of our host.',
+      'The extension works on the pages you visit. It does not tell us which pages you open. To show your highlights again, it loads all of them and finds the ones for the page inside your browser.',
       'Text from a page is sent when you use a feature that needs it, such as an AI explanation, or when you save it.',
       'Some data, such as your syllabus and quizzes, stays only in your browser.',
     ],
