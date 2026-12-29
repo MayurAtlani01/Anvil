@@ -10,10 +10,7 @@ This guide describes how to load, run, and test the **Anvil Learning Assistant**
 2. Navigate to `chrome://extensions`.
 3. Enable **Developer mode** (toggle in the top-right corner).
 4. Click **Load unpacked** (top-left button).
-5. Select the `dist/` directory inside this project folder:
-   ```
-   c:\Users\Admin\OneDrive\Desktop\Anvil\dist
-   ```
+5. Run `npm run build` in `frontend/`, then select the `frontend/dist` folder.
 6. **Anvil — Learning Assistant** (v0.1.0) will appear in your extension list with its icon and permissions.
 
 ---

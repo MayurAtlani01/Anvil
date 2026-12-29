@@ -39,4 +39,4 @@
 
 ## 5. Security Limitations to Document Before Public Launch
 - Malware/ClamAV scanning is not bundled; uploaded PDFs are checked for extension, MIME, `%PDF-` signature, size, encryption, page count, and extracted character limits under private UUID storage keys.
-- Production object storage requires wiring an S3/R2/GCS adapter in `file_storage.py` (do not run `STORAGE_BACKEND=local` across multi-instance stateless containers).
+- Uploaded PDFs go to Cloudinary in production. Its free plan accepts 10 MB per file. `STORAGE_BACKEND=local` is for one computer only.
