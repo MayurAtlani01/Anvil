@@ -62,6 +62,7 @@ def get_studio_capabilities() -> StudioCapabilitiesResponse:
         backendStatus="ok",
         databaseDialect=dialect,
         storageBackend=settings.STORAGE_BACKEND,
+        maxPdfMb=settings.max_pdf_mb,
         aiConfigured=configured,
         aiProvider=provider,
         aiModel=ai_service.model,

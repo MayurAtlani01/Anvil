@@ -63,13 +63,15 @@ async def health_ready(db: Session = Depends(get_db)):
     else:
         checks["redis"] = "not_configured"
 
-    try:
-        storage_dir = Path(settings.LOCAL_STORAGE_DIR).resolve()
-        storage_dir.mkdir(parents=True, exist_ok=True)
-        checks["storage"] = "ok" if storage_dir.exists() else "error"
-    except Exception:
-        checks["storage"] = "error"
-        if settings.STORAGE_BACKEND == "local":
+    if settings.STORAGE_BACKEND == "cloudinary":
+        checks["storage"] = "cloudinary"
+    else:
+        try:
+            storage_dir = Path(settings.LOCAL_STORAGE_DIR).resolve()
+            storage_dir.mkdir(parents=True, exist_ok=True)
+            checks["storage"] = "ok" if storage_dir.exists() else "error"
+        except Exception:
+            checks["storage"] = "error"
             ready = False
 
     payload = {"status": "ready" if ready else "degraded", "checks": checks}

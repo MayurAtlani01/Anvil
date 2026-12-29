@@ -44,6 +44,7 @@ export const MyResourcesPage: React.FC = () => {
   } = useStudioStore();
   const [deletingSubjectId, setDeletingSubjectId] = useState<string | null>(null);
   const [deletingResourceId, setDeletingResourceId] = useState<string | null>(null);
+  const maxMb = useStudioStore((s) => s.capabilities?.maxPdfMb) ?? 10;
   const activeBlobUrlsRef = React.useRef<string[]>([]);
 
   React.useEffect(() => {
@@ -105,7 +106,6 @@ export const MyResourcesPage: React.FC = () => {
     if (!files) return;
     const incoming = Array.from(files);
     const pdfs: File[] = [];
-    const maxMb = 25;
     for (const f of incoming) {
       if (!f.name.toLowerCase().endsWith('.pdf') && f.type !== 'application/pdf') {
         setLocalError(`Skipped "${f.name}" — only PDF files are supported.`);
@@ -409,7 +409,7 @@ export const MyResourcesPage: React.FC = () => {
             </label>
           </div>
           <p className="text-[11px] text-[#6B7280] mt-1">
-            Supports multiple PDFs (up to 25 MB each). Files are stored privately in workspace storage.
+            Supports multiple PDFs (up to {maxMb} MB each). Files are stored privately in workspace storage.
           </p>
         </div>
 

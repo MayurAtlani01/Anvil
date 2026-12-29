@@ -60,6 +60,37 @@ async function fetchPdfBlobUrl(path: string, failure: string): Promise<string> {
   return URL.createObjectURL(await res.blob());
 }
 
+/** Larger files do not fit in one request to the backend's hosting. */
+const DIRECT_LIMIT_BYTES = 4 * 1024 * 1024;
+
+interface UploadTicket {
+  uploadKey: string | null;
+  /** Null when the file must go through the backend. */
+  url: string | null;
+  fields: Record<string, string>;
+}
+
+/** Send a PDF straight to storage with a signed ticket, and describe it to the backend by its key. */
+async function pdfForm(file: File, ticketPath: string): Promise<FormData> {
+  const ticket = await requestJson<UploadTicket>(ticketPath, { method: 'POST' });
+  const form = new FormData();
+  if (!ticket.url || !ticket.uploadKey) {
+    form.append('file', file);
+    return form;
+  }
+
+  const upload = new FormData();
+  for (const [name, value] of Object.entries(ticket.fields)) upload.append(name, value);
+  upload.append('file', file);
+  // No cookies: the ticket is the only permission the storage needs.
+  const res = await fetch(ticket.url, { method: 'POST', body: upload, credentials: 'omit' }).catch(() => null);
+  if (!res?.ok) throw new Error(`"${file.name}" could not be uploaded. Please try again.`);
+
+  form.append('upload_key', ticket.uploadKey);
+  form.append('upload_name', file.name);
+  return form;
+}
+
 export const studioApi = {
   getCapabilities: () => apiRequest<StudioCapabilities>('/api/studio/capabilities'),
 
@@ -105,7 +136,7 @@ export const studioApi = {
       studioApi.listResources(subjectId, resourceType, limit, offset)
     ),
 
-  uploadResource: (payload: {
+  uploadResource: async (payload: {
     file: File;
     subjectId?: string;
     resourceType: ResourceType;
@@ -116,8 +147,7 @@ export const studioApi = {
     examType?: string;
     paperCode?: string;
   }) => {
-    const form = new FormData();
-    form.append('file', payload.file);
+    const form = await pdfForm(payload.file, '/api/studio/uploads?purpose=resources');
     if (payload.subjectId) form.append('subject_id', payload.subjectId);
     form.append('resource_type', payload.resourceType);
     if (payload.university) form.append('university', payload.university);
@@ -236,9 +266,8 @@ export const studioApi = {
       body: answers ? JSON.stringify({ answers, timeSpentSeconds }) : undefined,
     }),
 
-  uploadHandwrittenAnswerSheet: (attemptId: string, file: File) => {
-    const form = new FormData();
-    form.append('file', file);
+  uploadHandwrittenAnswerSheet: async (attemptId: string, file: File) => {
+    const form = await pdfForm(file, '/api/studio/uploads?purpose=answer_sheets');
     return requestJson<ExamAttempt>(
       `/api/studio/attempts/${encodeURIComponent(attemptId)}/handwritten-upload`,
       {
@@ -290,12 +319,13 @@ export const studioApi = {
   getAnalytics: () => requestJson<StudioAnalytics>('/api/studio/analytics'),
 
   // The PYQ helpers also work without an account; a session, if there is one, travels in the cookies.
-  extractPyqPdf: (file: File, sourceDocId?: string, examYear?: number) => {
+  extractPyqPdf: async (file: File, sourceDocId?: string, examYear?: number) => {
     const params = new URLSearchParams();
     if (sourceDocId) params.set('source_doc_id', sourceDocId);
     if (examYear !== undefined) params.set('exam_year', String(examYear));
-    const form = new FormData();
-    form.append('file', file);
+    let form = new FormData();
+    if (file.size > DIRECT_LIMIT_BYTES) form = await pdfForm(file, '/api/uploads/transient');
+    else form.append('file', file);
     const qs = params.toString();
     return apiRequest<PyqPaperExtractResponse>(
       `/api/exam/pyq-patterns/extract-pdf${qs ? `?${qs}` : ''}`,

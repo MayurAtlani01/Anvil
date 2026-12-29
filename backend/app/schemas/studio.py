@@ -22,6 +22,7 @@ class StudioCapabilitiesResponse(BaseModel):
     backendStatus: str = "ok"
     databaseDialect: str
     storageBackend: str
+    maxPdfMb: int
     aiConfigured: bool
     aiProvider: str
     aiModel: str

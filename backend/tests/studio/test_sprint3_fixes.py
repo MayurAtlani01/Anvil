@@ -169,7 +169,7 @@ def test_bug011_resume_upload_extraction_validates_pdf_docx_and_rejects_bad_file
         filename="resume.pdf",
         file=io.BytesIO(_text_pdf_bytes(["Alice Engineer", "Python FastAPI PostgreSQL Distributed Systems"])),
     )
-    extracted_pdf = asyncio.run(extract_text_from_upload(valid_pdf))
+    extracted_pdf = asyncio.run(extract_text_from_upload(valid_pdf.filename, valid_pdf.file.read()))
     assert "Alice Engineer" in extracted_pdf
     assert "PostgreSQL" in extracted_pdf
 
@@ -177,7 +177,7 @@ def test_bug011_resume_upload_extraction_validates_pdf_docx_and_rejects_bad_file
         filename="resume.docx",
         file=io.BytesIO(_make_docx_bytes(["Bob Architect", "Microservices and Kubernetes"])),
     )
-    extracted_docx = asyncio.run(extract_text_from_upload(valid_docx))
+    extracted_docx = asyncio.run(extract_text_from_upload(valid_docx.filename, valid_docx.file.read()))
     assert "Bob Architect" in extracted_docx
     assert "Kubernetes" in extracted_docx
     assert "PK" not in extracted_docx[:10]
@@ -191,7 +191,7 @@ def test_bug011_resume_upload_extraction_validates_pdf_docx_and_rejects_bad_file
     ]:
         bad_file = UploadFile(filename=bad_name, file=io.BytesIO(bad_bytes))
         with pytest.raises(HTTPException) as exc:
-            asyncio.run(extract_text_from_upload(bad_file))
+            asyncio.run(extract_text_from_upload(bad_file.filename, bad_file.file.read()))
         assert exc.value.status_code in (400, 422), f"Expected rejection for {bad_name}"
 
 

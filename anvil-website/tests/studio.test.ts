@@ -62,7 +62,29 @@ it('renews an expired session once and repeats the request', async () => {
 });
 
 it('lets the browser set the content type of an upload', async () => {
+  respond = () => new Response('{"uploadKey":null,"url":null,"fields":{}}');
   await studioApi.uploadHandwrittenAnswerSheet('a1', new File(['x'], 'sheet.pdf'));
-  expect(calls[0].headers.has('Content-Type')).toBe(false);
+  expect(calls[1].headers.has('Content-Type')).toBe(false);
+  expect((calls[1].init.body as FormData).get('file')).toBeInstanceOf(File);
   expect(getWorkspaceId()).toBe('');
+});
+
+it('sends a PDF straight to storage, without the session, and gives the backend its key', async () => {
+  const storage = 'https://api.cloudinary.com/v1_1/demo/raw/upload';
+  respond = () => new Response(JSON.stringify({ uploadKey: 'ws/resources/k.pdf', url: storage, fields: { signature: 's' } }));
+  const file = new File(['x'], 'notes.pdf');
+  await studioApi.uploadResource({ file, resourceType: 'notes' });
+  expect(calls.map((c) => c.path)).toEqual(['/api/studio/uploads?purpose=resources', storage, '/api/studio/resources/upload']);
+  expect(calls[1].init.credentials).toBe('omit');
+  expect((calls[1].init.body as FormData).get('signature')).toBe('s');
+  const form = calls[2].init.body as FormData;
+  expect([form.get('file'), form.get('upload_key'), form.get('upload_name')]).toEqual([null, 'ws/resources/k.pdf', 'notes.pdf']);
+
+  // A small question paper is only read, so it does not need to be stored first.
+  calls = [];
+  await studioApi.extractPyqPdf(file);
+  expect(calls.map((c) => c.path)).toEqual(['/api/exam/pyq-patterns/extract-pdf']);
+
+  respond = (path) => new Response(JSON.stringify({ uploadKey: 'k', url: storage, fields: {} }), { status: path === storage ? 400 : 200 });
+  await expect(studioApi.uploadResource({ file, resourceType: 'notes' })).rejects.toThrow('could not be uploaded');
 });

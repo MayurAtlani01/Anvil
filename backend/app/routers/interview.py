@@ -29,6 +29,8 @@ from app.schemas.interview import (
 )
 from app.services.ai_service import ai_service
 
+from app.services.upload_service import read_transient_upload
+
 router = APIRouter(prefix="/api/interview", tags=["Interview Mode"])
 
 ALLOWED_RESUME_EXTENSIONS = {".pdf", ".txt", ".md", ".docx"}
@@ -78,9 +80,9 @@ def _owned_question(db: Session, id: str, current_user: User) -> Question:
     return q
 
 
-async def extract_text_from_upload(file: UploadFile) -> str:
+async def extract_text_from_upload(filename: Optional[str], content_bytes: bytes) -> str:
     """Extract readable text from validated PDF, DOCX, TXT, or MD resume uploads."""
-    raw_name = os.path.basename(file.filename or "")
+    raw_name = os.path.basename(filename or "")
     ext = os.path.splitext(raw_name)[1].lower()
     if ext not in ALLOWED_RESUME_EXTENSIONS:
         raise HTTPException(
@@ -88,7 +90,6 @@ async def extract_text_from_upload(file: UploadFile) -> str:
             detail=f"Unsupported resume format '{ext or 'unknown'}'. Upload PDF, DOCX, TXT, or MD.",
         )
 
-    content_bytes = await file.read()
     if not content_bytes:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -219,7 +220,7 @@ async def generate_questions_from_file_upload(
         raw_bytes = await file.read()
         image_base64 = base64.b64encode(raw_bytes).decode("utf-8")
     else:
-        extracted_text = await extract_text_from_upload(file)
+        extracted_text = await extract_text_from_upload(file.filename, await file.read())
 
     body = QuestionGenerateRequest(
         content=extracted_text,
@@ -698,15 +699,19 @@ async def analyze_resume_text(
 
 @router.post("/resume/upload", response_model=ResumeAnalysisResponse)
 async def upload_and_analyze_resume(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    upload_key: Optional[str] = Form(None, max_length=200),
+    upload_name: Optional[str] = Form(None, max_length=300),
     targetRole: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Upload resume document (PDF, TXT, DOCX), extract text on server, and perform real AI analysis."""
-    extracted_text = await extract_text_from_upload(file)
+    filename = (file.filename if file else upload_name) or "resume.pdf"
+    content = await read_transient_upload(file, upload_key, current_user.id)
+    extracted_text = await extract_text_from_upload(filename, content)
     body = ResumeAnalyzeRequest(
-        fileName=file.filename or "resume.pdf",
+        fileName=filename,
         fileContent=extracted_text,
         targetRole=targetRole,
     )

@@ -37,6 +37,7 @@ export interface StudioCapabilities {
   backendStatus: string;
   databaseDialect: string;
   storageBackend: string;
+  maxPdfMb: number;
   aiConfigured: boolean;
   aiProvider: string;
   aiModel: string;

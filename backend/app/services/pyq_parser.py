@@ -8,7 +8,7 @@ from pypdf.errors import PdfReadError
 
 from app.core.config import settings
 
-MAX_PDF_BYTES = max(1, settings.MAX_STUDIO_PDF_MB) * 1024 * 1024
+MAX_PDF_BYTES = settings.max_pdf_mb * 1024 * 1024
 MAX_PDF_PAGES = 80
 MAX_EXTRACTED_CHARS = max(50000, settings.MAX_EXTRACTED_TEXT_CHARS)
 MIN_MEANINGFUL_CHARS_TOTAL = 40
@@ -157,7 +157,7 @@ def extract_metadata_hints(text: str, filename: str) -> Dict[str, Any]:
 def extract_pdf_pages_pypdf(file_bytes: bytes, filename: str) -> Dict[str, Any]:
     """Transiently extract text from PDF bytes using pypdf without touching disk or DB."""
     if len(file_bytes) > MAX_PDF_BYTES:
-        raise ValueError(f"PDF '{filename}' exceeds maximum file size limit of 15 MB.")
+        raise ValueError(f"PDF '{filename}' exceeds maximum file size limit of {settings.max_pdf_mb} MB.")
     if not file_bytes.lstrip().startswith(b"%PDF-"):
         raise ValueError(f"File '{filename}' does not have a valid PDF signature.")
 

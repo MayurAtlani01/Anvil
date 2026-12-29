@@ -41,6 +41,11 @@ os.environ.update(
     FRONTEND_URL="http://localhost:3000",
     SMTP_HOST="",
     AI_API_KEY="",
+    CLOUDINARY_URL="",
+    CLOUDINARY_CLOUD_NAME="",
+    CLOUDINARY_API_KEY="",
+    CLOUDINARY_API_SECRET="",
+    STORAGE_BACKEND="local",
 )
 
 from alembic import command  # noqa: E402

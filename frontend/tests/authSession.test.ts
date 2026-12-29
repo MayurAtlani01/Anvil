@@ -35,7 +35,7 @@ function build() {
     getRedirectUrl: () => REDIRECT,
     launchWebAuthFlow: launchWebAuthFlow as unknown as AuthSessionDeps['launchWebAuthFlow'],
     fetch: (async (input: string, init: RequestInit) => {
-      const auth = (init.headers as Record<string, string>).Authorization;
+      const auth = (init.headers as Record<string, string> | undefined)?.Authorization;
       calls.push({ url: input, init, auth });
       return respond(new URL(input).pathname, auth, init);
     }) as unknown as typeof fetch,
@@ -114,6 +114,25 @@ describe('API requests', () => {
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes);
     expect(calls[0].auth).toBe('Bearer access-0');
     expect((calls[0].init.headers as Record<string, string>)['Content-Type']).toBeUndefined();
+  });
+
+  it('sends a large file straight to storage, without the token', async () => {
+    const big = { name: 'paper.pdf', type: 'application/pdf', base64: btoa('x'.repeat(5 * 1024 * 1024)) };
+    const path = '/api/exam/pyq-patterns/extract-pdf';
+    respond = (p) =>
+      json(p === '/api/uploads/transient' ? { uploadKey: 'u1/transient/k.pdf', url: 'https://api.cloudinary.com/v1_1/d/raw/upload', fields: { signature: 's' } } : {});
+    expect((await build().request(path, { method: 'POST', upload: big })).success).toBe(true);
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(['/api/uploads/transient', '/v1_1/d/raw/upload', path]);
+    expect(calls.map((c) => c.auth)).toEqual(['Bearer access-0', undefined, 'Bearer access-0']);
+    const form = calls[2].init.body as FormData;
+    expect([form.get('file'), form.get('upload_key')]).toEqual([null, 'u1/transient/k.pdf']);
+
+    calls = [];
+    refresh = access = null;
+    respond = () => new Response('too large', { status: 413 });
+    const result = await build().request(path, { method: 'POST', upload: big });
+    expect(calls).toHaveLength(1);
+    expect(result).toMatchObject({ success: false, status: 413, error: expect.stringContaining('Sign in') });
   });
 
   it('allows the exam AI helpers when signed out', async () => {

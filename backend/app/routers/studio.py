@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -15,7 +15,8 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import JSONResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -76,6 +77,7 @@ from app.services.idempotency_service import (
 )
 from app.services.job_service import create_background_job, execute_background_job, push_job_to_redis_queue
 from app.services.rate_limiter import rate_limit
+from app.services.upload_service import UploadTicket, create_ticket, read_upload
 
 router = APIRouter(prefix="/api/studio", tags=["AI Exam Studio (Web)"])
 
@@ -335,10 +337,39 @@ def _cleanup_orphaned_workspace_files(db: Session, workspace_id: str) -> None:
     res_keys = [r[0] for r in db.query(StudioResource.storage_key).all() if r[0]]
     att_keys = [a[0] for a in db.query(ExamAttempt.answer_sheet_storage_key).all() if a[0]]
     known_keys = set(res_keys) | set(att_keys)
-    prefix = f"{workspace_id}/"
-    for orphan_key in storage.list_orphaned_keys(known_keys):
-        if orphan_key.startswith(prefix):
+    try:
+        for orphan_key in storage.list_orphaned_keys(known_keys, prefix=f"{workspace_id}/"):
             storage.delete(orphan_key)
+    except HTTPException:
+        pass  # The records are already deleted; the files are removed by the next cleanup.
+
+
+def _discard_upload(db: Session, storage_key: Optional[str]) -> None:
+    """Delete an uploaded file after a failure, unless a saved record uses it."""
+    if storage_key and not _is_key_in_use(db, storage_key):
+        get_file_storage().delete(storage_key)
+
+
+def _is_key_in_use(db: Session, storage_key: str) -> bool:
+    return (
+        db.query(StudioResource.id).filter(StudioResource.storage_key == storage_key).first() is not None
+        or db.query(ExamAttempt.id).filter(ExamAttempt.answer_sheet_storage_key == storage_key).first() is not None
+    )
+
+
+def _ensure_unused_key(db: Session, storage_key: Optional[str]) -> None:
+    if storage_key and _is_key_in_use(db, storage_key):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This upload was already used.")
+
+
+def _pdf_response(content: bytes, filename: str) -> StreamingResponse:
+    """Streamed: the hosting limits the size of a response that is sent in one piece."""
+    step = 256 * 1024
+    return StreamingResponse(
+        (content[i : i + step] for i in range(0, len(content), step)),
+        media_type="application/pdf",
+        headers={"Content-Disposition": build_content_disposition(filename, "inline")},
+    )
 
 
 @router.delete("/subjects/{subject_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(rate_limit("read"))])
@@ -387,6 +418,15 @@ def list_resources(
     )
 
 
+@router.post("/uploads", response_model=UploadTicket, dependencies=[Depends(rate_limit("upload"))])
+def create_direct_upload(
+    purpose: Literal["resources", "answer_sheets"] = Query(...),
+    auth: StudioAuthContext = Depends(require_studio_auth),
+):
+    """Ticket to send a PDF straight to storage. Its key then replaces the file in the upload request."""
+    return create_ticket(auth.workspace_id, purpose)
+
+
 @router.post(
     "/resources/upload",
     response_model=StudioResourceResponse,
@@ -394,7 +434,9 @@ def list_resources(
     dependencies=[Depends(rate_limit("upload"))],
 )
 async def upload_study_resource(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    upload_key: Optional[str] = Form(None, max_length=200),
+    upload_name: Optional[str] = Form(None, max_length=300),
     subject_id: Optional[str] = Form(None),
     resource_type: str = Form("study_material"),
     university: Optional[str] = Form(None),
@@ -429,12 +471,17 @@ async def upload_study_resource(
     else:
         sid = None
 
-    raw_bytes = await file.read()
-    await file.close()
-    safe_name = validate_pdf_payload(file.filename or "resource.pdf", file.content_type, raw_bytes)
+    direct_key = None if file else upload_key
+    _ensure_unused_key(db, direct_key)
+    raw_bytes = await read_upload(file, upload_key, auth.workspace_id, "resources")
 
     res_id = generate_id("resdoc_")
     try:
+        safe_name = validate_pdf_payload(
+            (file.filename if file else upload_name) or "resource.pdf",
+            file.content_type if file else None,
+            raw_bytes,
+        )
         parsed = inspect_study_resource_pdf(
             raw_bytes=raw_bytes,
             filename=safe_name,
@@ -443,10 +490,15 @@ async def upload_study_resource(
             explicit_year=exam_year,
         )
     except ValueError as exc:
+        _discard_upload(db, direct_key)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception:
+        _discard_upload(db, direct_key)
+        raise
 
-    storage = get_file_storage()
-    storage_key = storage.save_pdf(workspace_id=auth.workspace_id, category="resources", raw_bytes=raw_bytes)
+    storage_key = direct_key or await run_in_threadpool(
+        get_file_storage().save_pdf, auth.workspace_id, "resources", raw_bytes
+    )
 
     try:
         hints = parsed["metadata_hints"]
@@ -482,8 +534,8 @@ async def upload_study_resource(
         metrics.inc("pdf_parses_total")
         return resource
     except Exception:
-        storage.delete(storage_key)
         db.rollback()
+        _discard_upload(db, storage_key)
         raise
 
 
@@ -555,13 +607,7 @@ def download_resource_pdf(
     )
     if not resource:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
-    storage = get_file_storage()
-    content = storage.read_bytes(resource.storage_key)
-    return Response(
-        content=content,
-        media_type="application/pdf",
-        headers={"Content-Disposition": build_content_disposition(resource.filename, "inline")},
-    )
+    return _pdf_response(get_file_storage().read_bytes(resource.storage_key), resource.filename)
 
 
 @router.delete("/resources/{resource_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(rate_limit("read"))])
@@ -1129,7 +1175,9 @@ def submit_typed_attempt(
 )
 async def upload_handwritten_answer_sheet(
     attempt_id: str,
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    upload_key: Optional[str] = Form(None, max_length=200),
+    upload_name: Optional[str] = Form(None, max_length=300),
     request: Request = None,  # type: ignore[assignment]
     auth: StudioAuthContext = Depends(require_studio_auth),
     db: Session = Depends(get_db),
@@ -1158,21 +1206,30 @@ async def upload_handwritten_answer_sheet(
     if not questions:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam has no questions.")
 
-    raw_bytes = await file.read()
-    await file.close()
-    safe_name = validate_pdf_payload(file.filename or "answer_sheet.pdf", file.content_type, raw_bytes)
+    direct_key = None if file else upload_key
+    _ensure_unused_key(db, direct_key)
+    raw_bytes = await read_upload(file, upload_key, auth.workspace_id, "answer_sheets")
 
     client_ip = hash_client_ip(request.client.host if request and request.client else "unknown")
-    ledger = reserve_ai_quota(
-        db=db,
-        operation_type="ocr",
-        provider=ai_service.provider,
-        model=ai_service.model,
-        user_id=auth.user_id,
-        workspace_id=auth.workspace_id,
-        client_ip_hash=client_ip,
-        request_id=request_id_ctx.get("-"),
-    )
+    try:
+        safe_name = validate_pdf_payload(
+            (file.filename if file else upload_name) or "answer_sheet.pdf",
+            file.content_type if file else None,
+            raw_bytes,
+        )
+        ledger = reserve_ai_quota(
+            db=db,
+            operation_type="ocr",
+            provider=ai_service.provider,
+            model=ai_service.model,
+            user_id=auth.user_id,
+            workspace_id=auth.workspace_id,
+            client_ip_hash=client_ip,
+            request_id=request_id_ctx.get("-"),
+        )
+    except Exception:
+        _discard_upload(db, direct_key)
+        raise
 
     started_t = datetime.now(timezone.utc)
     try:
@@ -1195,12 +1252,13 @@ async def upload_handwritten_answer_sheet(
     except Exception:
         elapsed_ms = int((datetime.now(timezone.utc) - started_t).total_seconds() * 1000)
         reconcile_ai_quota(db, ledger.id, success=False, processing_ms=elapsed_ms)
+        _discard_upload(db, direct_key)
         raise
 
-    storage = get_file_storage()
-    if attempt.answer_sheet_storage_key:
-        storage.delete(attempt.answer_sheet_storage_key)
-    storage_key = storage.save_pdf(workspace_id=auth.workspace_id, category="answer_sheets", raw_bytes=raw_bytes)
+    replaced_key = attempt.answer_sheet_storage_key
+    storage_key = direct_key or await run_in_threadpool(
+        get_file_storage().save_pdf, auth.workspace_id, "answer_sheets", raw_bytes
+    )
 
     try:
         existing_rows = db.query(SubmittedAnswer).filter(SubmittedAnswer.attempt_id == attempt.id).all()
@@ -1256,11 +1314,13 @@ async def upload_handwritten_answer_sheet(
 
         db.commit()
         db.refresh(attempt)
-        return _build_attempt_response(db, attempt)
     except Exception:
-        storage.delete(storage_key)
         db.rollback()
+        _discard_upload(db, storage_key)
         raise
+    # Only now: a failed replacement must not lose the previous answer sheet.
+    _discard_upload(db, replaced_key)
+    return _build_attempt_response(db, attempt)
 
 
 @router.get("/attempts/{attempt_id}/answer-sheet/file", dependencies=[Depends(rate_limit("read"))])
@@ -1277,17 +1337,9 @@ def download_attempt_answer_sheet(
     )
     if not attempt or not attempt.answer_sheet_storage_key:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer sheet PDF not found.")
-    storage = get_file_storage()
-    content = storage.read_bytes(attempt.answer_sheet_storage_key)
-    return Response(
-        content=content,
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": build_content_disposition(
-                attempt.answer_sheet_filename or "answer_sheet.pdf",
-                "inline",
-            )
-        },
+    return _pdf_response(
+        get_file_storage().read_bytes(attempt.answer_sheet_storage_key),
+        attempt.answer_sheet_filename or "answer_sheet.pdf",
     )
 
 

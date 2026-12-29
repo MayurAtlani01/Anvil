@@ -6,6 +6,7 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
+_CLOUDINARY_URL = re.compile(r"^cloudinary://[^:@/\s<>]+:[^:@/\s<>]+@[A-Za-z0-9_-]+$")
 _EXTENSION_ID = re.compile(r"^[a-p]{32}$")
 
 
@@ -111,7 +112,15 @@ class Settings(BaseSettings):
     AI_QUOTA_INTERVIEW_EVALUATE_LIMIT: int = 40
 
     # Private File Storage & PDF Limits
-    STORAGE_BACKEND: str = "local"
+    # local | cloudinary. Empty: cloudinary when CLOUDINARY_URL is set, otherwise local.
+    STORAGE_BACKEND: str = ""
+    CLOUDINARY_URL: str = ""  # cloudinary://<api key>:<api secret>@<cloud name>
+    # Or the same three values one by one, as the dashboard lists them.
+    CLOUDINARY_CLOUD_NAME: str = ""
+    CLOUDINARY_API_KEY: str = ""
+    CLOUDINARY_API_SECRET: str = ""
+    CLOUDINARY_FOLDER: str = ""  # Empty: anvil-<ENVIRONMENT>, so environments never share files
+    CLOUDINARY_MAX_FILE_MB: int = 10  # The free plan's limit for one raw file
     LOCAL_STORAGE_DIR: str = "./storage/exam_studio"
     MAX_STUDIO_PDF_MB: int = 25
     MAX_EXTRACTED_TEXT_CHARS: int = 250000
@@ -122,6 +131,12 @@ class Settings(BaseSettings):
     METRICS_ENABLED: bool = True
     METRICS_TOKEN: str = ""
     LOG_LEVEL: str = "INFO"
+
+    @property
+    def max_pdf_mb(self) -> int:
+        """The largest PDF the configured storage accepts."""
+        limit = max(1, self.MAX_STUDIO_PDF_MB)
+        return min(limit, max(1, self.CLOUDINARY_MAX_FILE_MB)) if self.STORAGE_BACKEND == "cloudinary" else limit
 
     @property
     def is_production(self) -> bool:
@@ -160,6 +175,21 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def check_environment(self) -> "Settings":
         self.SECRET_KEY = self.SECRET_KEY.strip() or self.AUTH_SECRET_KEY.strip()
+        # Cloudinary's copy button includes the variable name.
+        self.CLOUDINARY_URL = self.CLOUDINARY_URL.strip().removeprefix("CLOUDINARY_URL=").strip()
+        parts = [
+            v.strip() for v in (self.CLOUDINARY_API_KEY, self.CLOUDINARY_API_SECRET, self.CLOUDINARY_CLOUD_NAME)
+        ]
+        if not self.CLOUDINARY_URL and any(parts):
+            self.CLOUDINARY_URL = "cloudinary://{}:{}@{}".format(*parts)
+        self.STORAGE_BACKEND = self.STORAGE_BACKEND.strip().lower() or (
+            "cloudinary" if self.CLOUDINARY_URL else "local"
+        )
+        if self.STORAGE_BACKEND == "cloudinary" and not _CLOUDINARY_URL.match(self.CLOUDINARY_URL):
+            # Never echo the value: it contains the API secret.
+            raise ValueError("CLOUDINARY_URL must look like cloudinary://<api key>:<api secret>@<cloud name>, or set "
+                "CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET.")
+        self.CLOUDINARY_FOLDER = self.CLOUDINARY_FOLDER.strip(" /") or f"anvil-{self.ENVIRONMENT.strip().lower()}"
         if self.is_production:
             if len(self.SECRET_KEY) < 32:
                 raise ValueError("SECRET_KEY of at least 32 characters is required in production.")

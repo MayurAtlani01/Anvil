@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -40,6 +40,7 @@ from app.services.pyq_parser import (
     parse_questions_from_pages,
 )
 from app.services.rate_limiter import rate_limit
+from app.services.upload_service import read_transient_upload
 
 router = APIRouter(prefix="/api/exam", tags=["Exam Mode"])
 
@@ -579,15 +580,20 @@ async def generate_exam_quiz(
 
 @router.post("/pyq-patterns/extract-pdf", response_model=PyqPaperExtractResponse, dependencies=[Depends(rate_limit("upload"))])
 async def extract_pyq_pdf(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    upload_key: Optional[str] = Form(None, max_length=200),
+    upload_name: Optional[str] = Form(None, max_length=300),
     source_doc_id: Optional[str] = Query(None, max_length=120),
     exam_year: Optional[int] = Query(None, ge=1950, le=2100),
+    user_id: Optional[str] = Depends(get_optional_studio_user_id),
 ):
     """Transiently extract text, metadata hints, and question candidates from a single uploaded PDF.
-    Never writes uploaded PDF binaries to disk or database.
+    Never keeps the PDF: one uploaded to storage (see /api/uploads/transient) is deleted once read.
     """
-    filename = (file.filename or "paper.pdf").strip() or "paper.pdf"
-    if not filename.lower().endswith(".pdf") and (file.content_type or "").lower() not in (
+    raw_bytes = await read_transient_upload(file, upload_key, user_id)
+    filename = ((file.filename if file else upload_name) or "paper.pdf").strip() or "paper.pdf"
+    content_type = (file.content_type if file else "") or ""
+    if not filename.lower().endswith(".pdf") and content_type.lower() not in (
         "application/pdf",
         "application/x-pdf",
         "application/octet-stream",
@@ -597,9 +603,6 @@ async def extract_pyq_pdf(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid file type for '{filename}'. Only PDF documents are supported.",
         )
-
-    raw_bytes = await file.read()
-    await file.close()
 
     if len(raw_bytes) > MAX_PDF_BYTES:
         raise HTTPException(

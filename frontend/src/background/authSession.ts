@@ -81,6 +81,9 @@ function toFormData(upload: ApiUpload): FormData {
   return form;
 }
 
+/** Larger files do not fit in one request to the backend's hosting. */
+const DIRECT_LIMIT_BYTES = 4 * 1024 * 1024;
+
 /** Thrown when the backend definitively ends the session, as opposed to being unreachable. */
 class SessionExpiredError extends Error {}
 
@@ -156,6 +159,39 @@ export function createAuthSession(deps: AuthSessionDeps) {
     return access && access.accessToken !== rejected ? access.accessToken : refresh();
   }
 
+  /**
+   * The form for a file. A large one goes straight to storage with a signed ticket, and the form then
+   * holds its key; the backend deletes that copy as soon as it has read it.
+   */
+  async function uploadForm(upload: ApiUpload, backendUrl: string, token?: string): Promise<FormData> {
+    const form = toFormData(upload);
+    const file = form.get('file') as File;
+    if (!token || file.size <= DIRECT_LIMIT_BYTES) return form;
+
+    const askTicket = (bearer: string) =>
+      deps.fetch(`${backendUrl}/api/uploads/transient`, {
+        method: 'POST',
+        credentials: 'omit',
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+    let res = await askTicket(token);
+    if (res.status === 401) res = await askTicket(await tokenAfterRejection(token));
+    if (!res.ok) throw new Error(`The file could not be uploaded (${res.status}).`);
+    const ticket = (await res.json()) as { uploadKey: string | null; url: string | null; fields: Record<string, string> };
+    if (!ticket.url || !ticket.uploadKey) return form;
+
+    const direct = new FormData();
+    for (const [name, value] of Object.entries(ticket.fields)) direct.append(name, value);
+    direct.append('file', file);
+    const stored = await deps.fetch(ticket.url, { method: 'POST', body: direct, credentials: 'omit' });
+    if (!stored.ok) throw new Error(`The file could not be uploaded (${stored.status}).`);
+
+    form.delete('file');
+    form.append('upload_key', ticket.uploadKey);
+    form.append('upload_name', upload.name);
+    return form;
+  }
+
   async function request(path: string, options: ApiRequest = {}): Promise<ApiResult> {
     try {
       const config = await deps.getConfig();
@@ -175,10 +211,12 @@ export function createAuthSession(deps: AuthSessionDeps) {
         return { success: false, reason: 'signed_out', error: 'Sign in with your ANVIL ID.' };
       }
 
+      const token = signedIn ? await validAccessToken() : undefined;
+      const body = options.upload ? await uploadForm(options.upload, backendUrl, token) : options.body;
       const send = (token?: string) =>
         deps.fetch(url.href, {
           method,
-          body: options.upload ? toFormData(options.upload) : options.body,
+          body,
           credentials: 'omit',
           headers: {
             // For a form, fetch sets the content type itself, including the boundary.
@@ -189,7 +227,6 @@ export function createAuthSession(deps: AuthSessionDeps) {
           },
         });
 
-      const token = signedIn ? await validAccessToken() : undefined;
       let res = await send(token);
       if (res.status === 401 && token) {
         // The backend rejected the request before acting on it, so one retry cannot duplicate work.
@@ -198,11 +235,15 @@ export function createAuthSession(deps: AuthSessionDeps) {
 
       if (!res.ok) {
         const detail = await res.json().then((b) => b?.detail, () => undefined);
+        const fallback =
+          res.status === 413
+            ? `This file is too large${signedIn ? '.' : '. Sign in with your ANVIL ID to use larger files.'}`
+            : `Request failed (${res.status}).`;
         return {
           success: false,
           reason: 'http',
           status: res.status,
-          error: typeof detail === 'string' ? detail : `Request failed (${res.status}).`,
+          error: typeof detail === 'string' ? detail : fallback,
         };
       }
       return { success: true, data: res.status === 204 ? null : await res.json() };

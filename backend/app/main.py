@@ -23,6 +23,7 @@ from app.routers import (
     sync,
     studio,
     studio_auth,
+    uploads,
 )
 
 configure_logging()
@@ -108,3 +109,4 @@ app.include_router(ai.router)
 app.include_router(sync.router)
 app.include_router(studio_auth.router)
 app.include_router(studio.router)
+app.include_router(uploads.router)

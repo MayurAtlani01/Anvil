@@ -47,6 +47,8 @@ def configure_logging() -> None:
         handler = logging.StreamHandler()
         handler.setFormatter(JsonStructuredFormatter())
         root.addHandler(handler)
+    # httpx logs full URLs at INFO, and signed storage URLs must not reach the logs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class _MetricsStore:
