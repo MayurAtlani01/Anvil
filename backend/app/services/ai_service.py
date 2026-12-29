@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import random
 import re
 import time
@@ -26,6 +27,12 @@ from app.schemas.exam import (
     PyqPatternAnalyzeResponse,
 )
 
+logger = logging.getLogger("anvil.ai")
+
+
+class AIModelBusy(HTTPException):
+    """The model is overloaded, out of quota or not answering. Another model may still work."""
+
 
 class AICircuitBreaker:
     """Provider-level circuit breaker with closed / open / half_open states."""
@@ -41,7 +48,7 @@ class AICircuitBreaker:
         if self.state == "open":
             elapsed = time.monotonic() - (self.opened_at or 0.0)
             if elapsed < self.recovery_seconds:
-                raise HTTPException(
+                raise AIModelBusy(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="AI provider temporarily unavailable (circuit open due to repeated upstream failures). Please retry shortly.",
                 )
@@ -218,6 +225,27 @@ class AIService:
 
         provider = (self.provider or "gemini").strip().lower()
         model = (self.model or "default").strip()
+        fallback = settings.AI_FALLBACK_MODEL.strip()
+        if provider != "gemini" or fallback in ("", model):
+            return await self._call_model(provider, model, 1 + settings.AI_MAX_RETRIES, prompt, system_instruction, image_base64, mime_type)
+        try:
+            # One attempt: with another model at hand, waiting for a busy one only costs the user time.
+            return await self._call_model(provider, model, 1, prompt, system_instruction, image_base64, mime_type)
+        except (AIModelBusy, httpx.TimeoutException, httpx.ConnectError) as exc:
+            logger.warning("AI model %s is unavailable (%s); using %s.", model, getattr(exc, "detail", type(exc).__name__), fallback)
+            metrics.inc("ai_fallbacks_total")
+            return await self._call_model(provider, fallback, 1 + settings.AI_MAX_RETRIES, prompt, system_instruction, image_base64, mime_type)
+
+    async def _call_model(
+        self,
+        provider: str,
+        model: str,
+        max_attempts: int,
+        prompt: str,
+        system_instruction: Optional[str],
+        image_base64: Optional[str],
+        mime_type: str,
+    ) -> Tuple[str, Dict[str, Optional[int]]]:
         breaker = self._get_breaker(provider, model)
         breaker.before_call()
 
@@ -227,7 +255,7 @@ class AIService:
             write=15.0,
             pool=10.0,
         )
-        max_attempts = max(1, 1 + settings.AI_MAX_RETRIES)
+        max_attempts = max(1, max_attempts)
 
         async with self._get_semaphore():
             for attempt in range(max_attempts):
@@ -270,7 +298,7 @@ class AIService:
                             resp_headers = {}
                             if res.headers.get("Retry-After"):
                                 resp_headers["Retry-After"] = str(res.headers["Retry-After"])
-                            raise HTTPException(
+                            raise AIModelBusy(
                                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                                 detail="AI provider rate limit exceeded. Please retry shortly.",
                                 headers=resp_headers or None,
@@ -292,7 +320,7 @@ class AIService:
                             )
                         if res.status_code != 200:
                             breaker.record_failure()
-                            raise HTTPException(
+                            raise AIModelBusy(
                                 status_code=status.HTTP_502_BAD_GATEWAY,
                                 detail=f"AI provider returned upstream error (HTTP {res.status_code}).",
                             )
@@ -360,7 +388,7 @@ class AIService:
                             resp_headers = {}
                             if res.headers.get("Retry-After"):
                                 resp_headers["Retry-After"] = str(res.headers["Retry-After"])
-                            raise HTTPException(
+                            raise AIModelBusy(
                                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                                 detail="AI provider rate limit exceeded. Please retry shortly.",
                                 headers=resp_headers or None,
@@ -382,7 +410,7 @@ class AIService:
                             )
                         if res.status_code != 200:
                             breaker.record_failure()
-                            raise HTTPException(
+                            raise AIModelBusy(
                                 status_code=status.HTTP_502_BAD_GATEWAY,
                                 detail=f"AI provider returned upstream error (HTTP {res.status_code}).",
                             )

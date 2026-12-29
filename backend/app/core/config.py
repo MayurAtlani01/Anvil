@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     AI_API_KEY: str = ""
     AI_PROVIDER: str = "gemini"
     AI_MODEL: str = "gemini-3.6-flash"
+    # Used when AI_MODEL is overloaded or out of quota (Gemini only). Empty = no second model.
+    AI_FALLBACK_MODEL: str = "gemini-flash-lite-latest"
     AI_CUSTOM_BASE_URL: str = ""
     AI_TIMEOUT_CONNECT_SEC: float = 10.0
     AI_TIMEOUT_READ_SEC: float = 60.0

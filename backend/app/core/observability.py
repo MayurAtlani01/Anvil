@@ -60,6 +60,7 @@ class _MetricsStore:
             "rate_limit_429_total": 0,
             "ai_calls_total": 0,
             "ai_failures_total": 0,
+            "ai_fallbacks_total": 0,
             "pdf_parses_total": 0,
             "jobs_completed_total": 0,
             "jobs_failed_total": 0,

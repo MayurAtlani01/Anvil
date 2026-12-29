@@ -41,6 +41,7 @@ os.environ.update(
     FRONTEND_URL="http://localhost:3000",
     SMTP_HOST="",
     AI_API_KEY="",
+    AI_FALLBACK_MODEL="",
     CLOUDINARY_URL="",
     CLOUDINARY_CLOUD_NAME="",
     CLOUDINARY_API_KEY="",
