@@ -1,10 +1,9 @@
 import { InterviewService } from '../api/interview';
-import { DifficultyLevel, InterviewRound, InterviewSession, Question, ResumeAnalysis } from '@/types';
+import { DifficultyLevel, InterviewRound, InterviewSession, Question } from '@/types';
 import { storage } from './storage';
 import { apiFetch } from '../api/apiClient';
 
 const SESSIONS_STORAGE_KEY = 'anvil_interview_sessions_data';
-const RESUME_STORAGE_KEY = 'anvil_resume_analysis_data';
 const INTERVIEW_QUESTIONS_KEY = 'anvil_interview_questions_data';
 
 // Standard Practice Tracks definitions
@@ -49,7 +48,6 @@ export const DEFAULT_INTERVIEW_ROUNDS: InterviewRound[] = [
 
 export const DEFAULT_INTERVIEW_QUESTIONS: Question[] = [];
 export const DEFAULT_INTERVIEW_SESSIONS: InterviewSession[] = [];
-export const DEFAULT_RESUME_ANALYSIS: ResumeAnalysis | null = null;
 
 const MOCK_QUESTION_IDS = new Set([
   'q-dsa-1', 'q-dsa-2', 'q-dsa-3', 'q-dsa-4',
@@ -271,67 +269,5 @@ export class StorageInterviewService implements InterviewService {
     let sessions = await storage.get<InterviewSession[]>(SESSIONS_STORAGE_KEY, []);
     if (!sessions) sessions = [];
     return sessions.filter((s) => s.id !== 'session-seed-1');
-  }
-
-  async analyzeResume(fileName: string, fileContent: string): Promise<ResumeAnalysis> {
-    const apiData = await apiFetch<ResumeAnalysis>('/api/interview/resume/analyze', {
-      method: 'POST',
-      body: JSON.stringify({ fileName, fileContent }),
-    });
-    if (apiData !== null) {
-      return apiData;
-    }
-
-    const analysis: ResumeAnalysis = {
-      id: `resume-${Date.now()}`,
-      fileName: fileName || 'Candidate_Resume.pdf',
-      uploadedAt: new Date().toISOString(),
-      overallFitScore: 88,
-      targetRole: 'Full-Stack & Systems Software Engineer',
-      keyStrengths: [
-        'Algorithms & Data Structures (DSA)',
-        'TypeScript / React / Modern Frontend Architecture',
-        'Distributed Caching & Redis Optimization',
-        'Database Schema Indexing & Query Tuning',
-      ],
-      skillGaps: [
-        'Kubernetes Production Ingress & Service Mesh',
-        'gRPC Microservices Architecture',
-      ],
-      recommendedRounds: ['Data Structures & Algorithms', 'System Design & Architecture'],
-      matchingKeywords: [
-        'TypeScript',
-        'React',
-        'PostgreSQL',
-        'Redis',
-        'Docker',
-        'RESTful APIs',
-        'System Design',
-      ],
-      suggestedActionItems: [
-        'Practice System Design: URL Shortener & Rate Limiting',
-        'Review Concurrency: Mutex vs Semaphore & TCP Handshake',
-      ],
-      sampleQuestions: [
-        'How does Redis handle single-threaded concurrency?',
-        'Explain the difference between optimistic and pessimistic locking.',
-      ],
-    };
-
-    await storage.set(RESUME_STORAGE_KEY, analysis);
-    return analysis;
-  }
-
-  async getLastResumeAnalysis(): Promise<ResumeAnalysis | null> {
-    const apiData = await apiFetch<ResumeAnalysis>('/api/interview/resume/latest');
-    if (apiData !== null) {
-      return apiData;
-    }
-
-    const resume = await storage.get<ResumeAnalysis | null>(RESUME_STORAGE_KEY, null);
-    if (resume && (resume.id === 'resume-demo-01' || resume.id === 'resume-mock-01')) {
-      return null;
-    }
-    return resume || null;
   }
 }

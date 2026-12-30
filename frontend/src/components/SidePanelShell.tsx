@@ -45,12 +45,16 @@ import logoImg from '@/assets/logo.png';
 import { useModeStore } from '@/store/useModeStore';
 import { useToastStore } from '@/store/useToastStore';
 import { useThemeStore, PRESET_ACCENT_COLORS, ThemeMode } from '@/store/useThemeStore';
+import { useInterviewStore, INTERVIEW_NAV_STORAGE_KEY, InterviewNavState } from '@/store/useInterviewStore';
+import { useBookmarksStore } from '@/store/useBookmarksStore';
 import { Modal } from './Modal';
 import { Progress } from './Progress';
+import { BookmarkButton } from './BookmarkButton';
+import { ResumeATSPanel } from './ResumeATSPanel';
 import { storage } from '@/services/storage/storage';
 import { APIConfig } from '@/services/api/aiService';
 import { notesService, examService, interviewService, bookmarksService, flashcardsService } from '@/services';
-import { Note, Question, Formula, RevisionNote, Bookmark, Flashcard, InterviewSession, ResumeAnalysis, Mode, DifficultyLevel } from '@/types';
+import { Note, Question, Formula, RevisionNote, Bookmark, Flashcard, InterviewSession, Mode, DifficultyLevel } from '@/types';
 
 function getContrastTextColor(hex: string): string {
   try {
@@ -128,11 +132,18 @@ export const SidePanelShell: React.FC = () => {
   const [interviewData, setInterviewData] = useState<{
     sessions: InterviewSession[];
     questions: Question[];
-    resume: ResumeAnalysis | null;
-  }>({ sessions: [], questions: [], resume: null });
+  }>({ sessions: [], questions: [] });
 
   // Interactive Interview Mode State
-  const [interviewSubTab, setInterviewSubTab] = useState<'questions' | 'mock' | 'resume' | 'history'>('questions');
+  const {
+    activeSubTab: interviewSubTab,
+    questionsView: interviewQuestionsView,
+    setActiveSubTab: setInterviewSubTab,
+    setQuestionsView: setInterviewQuestionsView,
+    hydrateNav: hydrateInterviewNav,
+    applyNavState: applyInterviewNavState,
+  } = useInterviewStore();
+  const { bookmarks, loadBookmarks } = useBookmarksStore();
   const [selectedInterviewCategory, setSelectedInterviewCategory] = useState<'all' | 'dsa' | 'system_design' | 'technical' | 'hr'>('all');
   const [selectedInterviewDifficulty, setSelectedInterviewDifficulty] = useState<DifficultyLevel | 'all'>('all');
   const [expandedQuestionId, setExpandedQuestionId] = useState<string | null>(null);
@@ -187,12 +198,12 @@ export const SidePanelShell: React.FC = () => {
         ]);
         setReadingData({ notes, bookmarks, flashcards });
       } else if (targetMode === 'interview') {
-        const [sessions, questions, resume] = await Promise.all([
+        const [sessions, questions] = await Promise.all([
           interviewService.getSessionHistory(),
           interviewService.getQuestionsForRound(),
-          interviewService.getLastResumeAnalysis(),
+          loadBookmarks(),
         ]);
-        setInterviewData({ sessions, questions, resume });
+        setInterviewData({ sessions, questions });
       }
     } catch (err) {
       console.error(`[SidePanelShell] Error loading ${targetMode} data:`, err);
@@ -202,6 +213,8 @@ export const SidePanelShell: React.FC = () => {
   // Load initial settings, theme, profile, active mode data, and reading focus state
   useEffect(() => {
     hydrateTheme();
+    hydrateInterviewNav();
+    loadBookmarks();
 
     // Establish liveness port connection to background
     let port: chrome.runtime.Port | null = null;
@@ -287,11 +300,16 @@ export const SidePanelShell: React.FC = () => {
           k.startsWith('anvil_bookmarks_') ||
           k.startsWith('anvil_flashcards_') ||
           k.startsWith('anvil_interview_') ||
-          k.startsWith('anvil_resume_') ||
           k === 'anvil_mode'
         )
       ) {
         loadModeData((changes.anvil_mode?.newValue as Mode) || mode);
+      }
+      if (changes[INTERVIEW_NAV_STORAGE_KEY]?.newValue) {
+        applyInterviewNavState(changes[INTERVIEW_NAV_STORAGE_KEY].newValue as Partial<InterviewNavState>, false);
+      }
+      if (changedKeys.some((k) => k.startsWith('anvil_bookmarks_'))) {
+        loadBookmarks();
       }
       if (changes.anvil_reading_focus !== undefined) {
         setReadingFocus(Boolean(changes.anvil_reading_focus.newValue));
@@ -312,7 +330,7 @@ export const SidePanelShell: React.FC = () => {
       return readingData.flashcards.length;
     }
     if (mode === 'interview') {
-      return interviewData.sessions.length + interviewData.questions.length + (interviewData.resume ? 1 : 0);
+      return interviewData.sessions.length + interviewData.questions.length;
     }
     return 0;
   }, [mode, examData, readingData, interviewData]);
@@ -941,55 +959,58 @@ export const SidePanelShell: React.FC = () => {
               isDark ? 'bg-[#17191C] border-[#292C30]' : 'bg-[#FFFFFF] border-[#E5E7EB] shadow-xs'
             }`}
           >
-            {/* Sub-Navigation Tabs */}
-            <div className={`flex items-center justify-between pb-2 mb-3 border-b ${isDark ? 'border-[#292C30]' : 'border-[#E5E7EB]'}`}>
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                {[
-                  { id: 'questions', label: `Questions (${interviewData.questions.length})` },
-                  { id: 'mock', label: 'Live Mock' },
-                  { id: 'resume', label: 'Resume ATS' },
-                  { id: 'history', label: `History (${interviewData.sessions.length})` },
-                ].map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setInterviewSubTab(t.id as any)}
-                    style={
-                      interviewSubTab === t.id
-                        ? {
-                            backgroundColor: `${accentColor}18`,
-                            color: accentColor,
-                            borderColor: `${accentColor}40`,
-                          }
-                        : undefined
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
-                      interviewSubTab === t.id
-                        ? 'border shadow-xs'
-                        : isDark
-                        ? 'text-[#A7A9AD] hover:text-[#F5F5F4] hover:bg-[#111315]'
-                        : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowAddNotesModal(true)}
-                style={{ color: accentColor }}
-                className="text-[10px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer ml-2 hover:opacity-80"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Add</span>
-              </button>
-            </div>
-
-            {/* TAB 1: QUESTION BANK */}
+            {/* TAB 1: QUESTION BANK (INTERVIEW ROUNDS & BOOKMARKED QUESTIONS) */}
             {interviewSubTab === 'questions' && (
               <div className="space-y-2.5 overflow-y-auto flex-1">
+                {/* Internal Sub-View & Add Row */}
+                <div className={`flex items-center justify-between gap-2 pb-2 border-b ${isDark ? 'border-[#292C30]' : 'border-[#E5E7EB]'}`}>
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      { id: 'rounds', label: `Interview Rounds (${interviewData.questions.length})` },
+                      {
+                        id: 'bookmarked',
+                        label: `Bookmarked (${interviewData.questions.filter((q) =>
+                          bookmarks.some((b) => b.contentType === 'question' && (b.contentId === q.id || b.url === `anvil://interview/question/${q.id}`))
+                        ).length})`,
+                      },
+                    ].map((view) => (
+                      <button
+                        key={view.id}
+                        type="button"
+                        onClick={() => setInterviewQuestionsView(view.id as 'rounds' | 'bookmarked')}
+                        style={
+                          interviewQuestionsView === view.id
+                            ? {
+                                backgroundColor: `${accentColor}18`,
+                                color: accentColor,
+                                borderColor: `${accentColor}40`,
+                              }
+                            : undefined
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                          interviewQuestionsView === view.id
+                            ? 'border shadow-xs'
+                            : isDark
+                            ? 'text-[#A7A9AD] hover:text-[#F5F5F4] hover:bg-[#111315]'
+                            : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]'
+                        }`}
+                      >
+                        {view.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowAddNotesModal(true)}
+                    style={{ color: accentColor }}
+                    className="text-[10px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer ml-2 hover:opacity-80"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add</span>
+                  </button>
+                </div>
+
                 {/* Track Selector Filter Chips */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-[10px]">
                   {[
@@ -1029,6 +1050,14 @@ export const SidePanelShell: React.FC = () => {
                 <div className="space-y-2">
                   {(() => {
                     const filtered = interviewData.questions.filter((q) => {
+                      if (interviewQuestionsView === 'bookmarked') {
+                        const isSaved = bookmarks.some(
+                          (b) =>
+                            b.contentType === 'question' &&
+                            (b.contentId === q.id || b.url === `anvil://interview/question/${q.id}`)
+                        );
+                        if (!isSaved) return false;
+                      }
                       if (selectedInterviewCategory !== 'all' && q.category !== selectedInterviewCategory) return false;
                       if (selectedInterviewDifficulty !== 'all' && q.difficulty !== selectedInterviewDifficulty) return false;
                       if (searchQuery) {
@@ -1043,6 +1072,7 @@ export const SidePanelShell: React.FC = () => {
                     });
 
                     if (filtered.length === 0) {
+                      const isBookmarkedView = interviewQuestionsView === 'bookmarked';
                       return (
                         <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
                           <div
@@ -1053,11 +1083,17 @@ export const SidePanelShell: React.FC = () => {
                               color: accentColor,
                             }}
                           >
-                            <FileText className="w-5 h-5" />
+                            {isBookmarkedView ? <BookmarkIcon className="w-5 h-5" /> : <FileText className="w-5 h-5" />}
                           </div>
-                          <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Questions Saved Yet</div>
+                          <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+                            {isBookmarkedView ? 'No Bookmarked Questions Yet' : 'No Questions Saved Yet'}
+                          </div>
                           <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                            Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to save interview questions, or practice with a <span className="font-semibold" style={{ color: accentColor }}>Live Mock</span> round.
+                            {isBookmarkedView ? (
+                              <>Click the bookmark icon on any question in <span className="font-semibold" style={{ color: accentColor }}>Interview Rounds</span> to save it here for quick review.</>
+                            ) : (
+                              <>Click <span className="font-semibold" style={{ color: accentColor }}>+ Add</span> above to save interview questions, or select <span className="font-semibold" style={{ color: accentColor }}>Live Mock</span> from the sidebar.</>
+                            )}
                           </p>
                         </div>
                       );
@@ -1122,12 +1158,22 @@ export const SidePanelShell: React.FC = () => {
                                 {q.title}
                               </h4>
                             </div>
-                            <button
-                              type="button"
-                              className="text-[#73767C] hover:text-[#F5F5F4] p-1"
-                            >
-                              {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <BookmarkButton
+                                contentId={q.id}
+                                url={`anvil://interview/question/${q.id}`}
+                                title={q.title}
+                                snippet={q.prompt}
+                                contentType="question"
+                                tags={q.tags}
+                              />
+                              <button
+                                type="button"
+                                className="text-[#73767C] hover:text-[#F5F5F4] p-1"
+                              >
+                                {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
                           </div>
 
                           <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'} ${isExpanded ? '' : 'line-clamp-2'}`}>
@@ -1459,134 +1505,47 @@ export const SidePanelShell: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 3: RESUME ATS MATCHER */}
-            {interviewSubTab === 'resume' && (
-              <div className="space-y-3 overflow-y-auto flex-1">
-                {interviewData.resume && (
-                  <div className={`p-3.5 rounded-xl border space-y-3 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <span className="text-[9px] px-1.5 py-0.2 rounded font-mono font-bold uppercase bg-[#12241C] text-[#34D399] border border-[#34D399]/30">
-                          ATS Analyzed
-                        </span>
-                        <h4 className={`text-xs font-bold mt-1 ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-                          {interviewData.resume.targetRole}
-                        </h4>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-base font-black" style={{ color: accentColor }}>
-                          {interviewData.resume.overallFitScore}%
-                        </div>
-                        <div className={`text-[9px] ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>Fit Score</div>
-                      </div>
-                    </div>
+            {/* TAB 3: RESUME ATS */}
+            {interviewSubTab === 'resume' && <ResumeATSPanel />}
 
-                    {/* Key Strengths */}
-                    <div className="space-y-1">
-                      <div className={`text-[10px] font-bold uppercase ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                        Matched Engineering Strengths:
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {interviewData.resume.keyStrengths.map((s, i) => (
-                          <span
-                            key={i}
-                            className="text-[9px] px-1.5 py-0.5 rounded bg-[#12241C] text-[#34D399] border border-[#34D399]/20"
-                          >
-                            ✓ {s}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Skill Gaps */}
-                    <div className="space-y-1">
-                      <div className={`text-[10px] font-bold uppercase ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                        Identified Gaps & Focus Areas:
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {interviewData.resume.skillGaps.map((g, i) => (
-                          <span
-                            key={i}
-                            className="text-[9px] px-1.5 py-0.5 rounded bg-[#2A1614] text-[#F87171] border border-[#F87171]/20"
-                          >
-                            ! {g}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Recommended Practice Rounds */}
-                    <div className="space-y-1 pt-1">
-                      <div className={`text-[10px] font-bold uppercase ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                        Recommended Practice Tracks:
-                      </div>
-                      <div className="space-y-1">
-                        {interviewData.resume.recommendedRounds.map((r, i) => (
-                          <div
-                            key={i}
-                            className={`flex items-center justify-between p-2 rounded-lg border ${
-                              isDark ? 'bg-[#17191C] border-[#202327]' : 'bg-[#FFFFFF] border-[#E5E7EB]'
-                            }`}
-                          >
-                            <span className={`text-[10px] font-semibold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>{r}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleStartMockRound('round-dsa')}
-                              style={{ color: accentColor }}
-                              className="text-[9px] font-bold hover:underline cursor-pointer"
-                            >
-                              Launch Track →
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Upload or Re-upload Resume Button */}
-                <div
-                  className={`p-3 rounded-xl border border-dashed text-center space-y-1.5 ${
-                    isDark ? 'border-[#292C30] bg-[#111315]/50' : 'border-[#D1D5DB] bg-[#F9FAFB]'
-                  }`}
-                >
-                  <Upload className="w-4 h-4 text-[#73767C] mx-auto" />
-                  <div className={`text-[11px] font-semibold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
-                    Upload Updated Resume (.pdf, .docx)
-                  </div>
-                  <p className={`text-[10px] ${isDark ? 'text-[#73767C]' : 'text-[#9CA3AF]'}`}>
-                    Extract keywords, match job rubrics, and calibrate interview tracks.
-                  </p>
-                  <label
-                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg border text-[10px] font-bold cursor-pointer transition-colors ${
-                      isDark
-                        ? 'bg-[#17191C] hover:bg-[#1D2024] border-[#292C30] text-[#F5F5F4]'
-                        : 'bg-[#FFFFFF] hover:bg-[#F3F4F6] border-[#D1D5DB] text-[#111827] shadow-xs'
-                    }`}
-                  >
-                    <span>Select File</span>
-                    <input
-                      type="file"
-                      accept=".pdf,.docx,.txt"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) {
-                          interviewService.analyzeResume(f.name, '').then(() => {
-                            loadModeData('interview');
-                            addToast({ type: 'success', message: `Analyzed ${f.name}` });
-                          });
-                        }
-                      }}
-                    />
-                  </label>
-                </div>
-              </div>
-            )}
-
-            {/* TAB 4: MOCK SESSIONS HISTORY */}
+            {/* TAB 4: MOCK SESSIONS HISTORY & IMPROVEMENT STATS */}
             {interviewSubTab === 'history' && (
-              <div className="space-y-2 overflow-y-auto flex-1">
+              <div className="space-y-2.5 overflow-y-auto flex-1">
+                {/* Improvement Stats Summary */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div className={`p-2.5 rounded-xl border text-center ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
+                    <div className="text-sm font-extrabold" style={{ color: accentColor }}>
+                      {interviewData.sessions.length}
+                    </div>
+                    <div className={`text-[9px] font-bold uppercase tracking-wider mt-0.5 ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
+                      Sessions
+                    </div>
+                  </div>
+                  <div className={`p-2.5 rounded-xl border text-center ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
+                    <div className={`text-sm font-extrabold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+                      {interviewData.sessions.reduce((acc, s) => acc + (s.answers?.length || 0), 0)}
+                    </div>
+                    <div className={`text-[9px] font-bold uppercase tracking-wider mt-0.5 ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
+                      Answers
+                    </div>
+                  </div>
+                  <div className={`p-2.5 rounded-xl border text-center ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
+                    <div className={`text-sm font-extrabold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>
+                      {(() => {
+                        const completed = interviewData.sessions.filter((s) => s.status === 'completed');
+                        if (completed.length === 0) return '—';
+                        const avg = Math.round(
+                          completed.reduce((acc, s) => acc + (s.overallFeedback?.totalScore || 85), 0) / completed.length
+                        );
+                        return `${avg}%`;
+                      })()}
+                    </div>
+                    <div className={`text-[9px] font-bold uppercase tracking-wider mt-0.5 ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
+                      Avg Score
+                    </div>
+                  </div>
+                </div>
+
                 {interviewData.sessions.length === 0 ? (
                   <div className={`p-5 rounded-2xl border text-center space-y-2.5 my-2 ${isDark ? 'bg-[#111315] border-[#292C30]' : 'bg-[#F9FAFB] border-[#E5E7EB]'}`}>
                     <div
@@ -1601,7 +1560,7 @@ export const SidePanelShell: React.FC = () => {
                     </div>
                     <div className={`text-xs font-bold ${isDark ? 'text-[#F5F5F4]' : 'text-[#111827]'}`}>No Interview Sessions Yet</div>
                     <p className={`text-[11px] max-w-[260px] mx-auto leading-relaxed ${isDark ? 'text-[#A7A9AD]' : 'text-[#6B7280]'}`}>
-                      Head to the <span className="font-semibold" style={{ color: accentColor }}>Live Mock</span> tab to run your first timed interview practice round!
+                      Select <span className="font-semibold" style={{ color: accentColor }}>Live Mock</span> from the Interview sidebar to run your first timed interview practice round!
                     </p>
                   </div>
                 ) : (

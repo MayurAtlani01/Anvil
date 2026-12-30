@@ -169,7 +169,11 @@ export const InterviewCollapsedRail: React.FC<InterviewCollapsedRailProps> = ({
       >
         <button
           type="button"
-          onClick={onExpandDashboard}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onExpandDashboard();
+          }}
           className={`anvil-rail-btn anvil-rail-expand-btn ${isSidePanelOpen ? 'anvil-rail-btn-active' : ''}`}
           title={isSidePanelOpen ? 'Close Side Panel' : 'Expand Dashboard'}
           aria-label={isSidePanelOpen ? 'Close Side Panel' : 'Expand Full Interview Dashboard'}

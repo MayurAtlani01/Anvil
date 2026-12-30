@@ -1,13 +1,28 @@
 import json
+import logging
+import math
+import time
 from typing import Any, Dict, Optional
 import httpx
 
 from app.core.config import settings
 
+logger = logging.getLogger(__name__)
+
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=45.0, write=15.0, pool=10.0)
-DEFAULT_MAX_OUTPUT_TOKENS = 4096
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 10.0
+DEFAULT_READ_TIMEOUT_SECONDS = 120.0
+DEFAULT_WRITE_TIMEOUT_SECONDS = 15.0
+DEFAULT_POOL_TIMEOUT_SECONDS = 10.0
+DEFAULT_TIMEOUT = httpx.Timeout(
+    connect=DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    read=DEFAULT_READ_TIMEOUT_SECONDS,
+    write=DEFAULT_WRITE_TIMEOUT_SECONDS,
+    pool=DEFAULT_POOL_TIMEOUT_SECONDS,
+)
+DEFAULT_MAX_OUTPUT_TOKENS = 16384
 DEFAULT_TEMPERATURE = 0.1
+DEFAULT_THINKING_LEVEL = "LOW"
 
 _SAFETY_FINISH_REASONS = frozenset(
     {
@@ -76,17 +91,51 @@ class ResumeAIService:
         api_key: Optional[str] = None,
         provider: Optional[str] = None,
         model: Optional[str] = None,
-        timeout: httpx.Timeout = DEFAULT_TIMEOUT,
-        max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+        timeout: Optional[httpx.Timeout] = None,
+        read_timeout_seconds: Optional[float] = None,
+        max_output_tokens: Optional[int] = None,
         temperature: float = DEFAULT_TEMPERATURE,
+        thinking_level: Optional[str] = None,
         http_client: Optional[httpx.AsyncClient] = None,
     ) -> None:
         self.api_key = settings.RESUME_AI_API_KEY if api_key is None else api_key
         self.provider = (settings.RESUME_AI_PROVIDER if provider is None else provider).strip().lower()
         self.model = (settings.RESUME_AI_MODEL if model is None else model).strip()
-        self.timeout = timeout
-        self.max_output_tokens = max_output_tokens
+
+        raw_read_timeout = (
+            settings.RESUME_AI_READ_TIMEOUT_SECONDS
+            if read_timeout_seconds is None
+            else read_timeout_seconds
+        )
+        self._explicit_timeout = timeout
+        self.read_timeout_seconds = raw_read_timeout
+        if timeout is not None:
+            self.timeout = timeout
+        elif (
+            not isinstance(raw_read_timeout, bool)
+            and isinstance(raw_read_timeout, (int, float))
+            and math.isfinite(raw_read_timeout)
+            and raw_read_timeout > 0
+        ):
+            self.timeout = httpx.Timeout(
+                connect=DEFAULT_CONNECT_TIMEOUT_SECONDS,
+                read=float(raw_read_timeout),
+                write=DEFAULT_WRITE_TIMEOUT_SECONDS,
+                pool=DEFAULT_POOL_TIMEOUT_SECONDS,
+            )
+        else:
+            # Deferred to _validate_config() so Settings/constructor errors remain clean ResumeAIConfigurationError
+            self.timeout = DEFAULT_TIMEOUT
+
+        self.max_output_tokens = (
+            settings.RESUME_AI_MAX_OUTPUT_TOKENS
+            if max_output_tokens is None
+            else max_output_tokens
+        )
         self.temperature = temperature
+        self.thinking_level = (
+            DEFAULT_THINKING_LEVEL if thinking_level is None else thinking_level.strip().upper()
+        )
         self._http_client = http_client
 
     def _validate_config(self) -> None:
@@ -102,6 +151,32 @@ class ResumeAIService:
             raise ResumeAIConfigurationError(
                 "Resume ATS AI model is not configured. Provide RESUME_AI_MODEL."
             )
+        if (
+            isinstance(self.max_output_tokens, bool)
+            or not isinstance(self.max_output_tokens, int)
+            or self.max_output_tokens <= 0
+        ):
+            raise ResumeAIConfigurationError(
+                "Resume ATS AI max output tokens must be a positive integer."
+            )
+        if self._explicit_timeout is None:
+            if (
+                isinstance(self.read_timeout_seconds, bool)
+                or not isinstance(self.read_timeout_seconds, (int, float))
+                or not math.isfinite(self.read_timeout_seconds)
+                or self.read_timeout_seconds <= 0
+            ):
+                raise ResumeAIConfigurationError(
+                    "Resume ATS AI read timeout must be a positive number of seconds."
+                )
+        else:
+            read_val = self._explicit_timeout.read
+            if read_val is not None and (
+                not math.isfinite(read_val) or read_val <= 0
+            ):
+                raise ResumeAIConfigurationError(
+                    "Resume ATS AI read timeout must be a positive number of seconds."
+                )
 
     def _build_endpoint(self) -> str:
         return f"{GEMINI_API_BASE_URL}/{self.model}:generateContent"
@@ -124,6 +199,9 @@ class ResumeAIService:
                 "responseSchema": response_schema,
                 "temperature": self.temperature,
                 "maxOutputTokens": self.max_output_tokens,
+                "thinkingConfig": {
+                    "thinkingLevel": self.thinking_level,
+                },
             },
         }
         if system_instruction and system_instruction.strip():
@@ -132,7 +210,45 @@ class ResumeAIService:
             }
         return payload
 
-    def _extract_structured_json(self, data: Any) -> Dict[str, Any]:
+    def _log_provider_diagnostics(
+        self,
+        data: Any,
+        *,
+        elapsed_ms: Optional[float] = None,
+    ) -> None:
+        """Log safe token-usage and finish metadata without candidate content, prompts, or secrets."""
+        if not isinstance(data, dict):
+            return
+        candidates = data.get("candidates")
+        first_candidate = (
+            candidates[0]
+            if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict)
+            else {}
+        )
+        usage = data.get("usageMetadata")
+        usage_dict = usage if isinstance(usage, dict) else {}
+
+        logger.info(
+            "Resume AI response metadata: finishReason=%s promptTokenCount=%s "
+            "candidatesTokenCount=%s thoughtsTokenCount=%s totalTokenCount=%s "
+            "modelVersion=%s responseId=%s elapsedMs=%s",
+            first_candidate.get("finishReason"),
+            usage_dict.get("promptTokenCount"),
+            usage_dict.get("candidatesTokenCount"),
+            usage_dict.get("thoughtsTokenCount"),
+            usage_dict.get("totalTokenCount"),
+            data.get("modelVersion"),
+            data.get("responseId"),
+            elapsed_ms,
+        )
+
+    def _extract_structured_json(
+        self,
+        data: Any,
+        *,
+        elapsed_ms: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        self._log_provider_diagnostics(data, elapsed_ms=elapsed_ms)
         if not isinstance(data, dict):
             raise ResumeAIResponseError("Unexpected provider response structure.")
 
@@ -208,6 +324,7 @@ class ResumeAIService:
         }
         payload = self._build_payload(prompt, response_schema, system_instruction)
 
+        started_at = time.monotonic()
         try:
             if self._http_client is not None:
                 response = await self._http_client.post(
@@ -216,14 +333,37 @@ class ResumeAIService:
             else:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
                     response = await client.post(url, headers=headers, json=payload)
-        except httpx.TimeoutException:
-            raise ResumeAITimeoutError()
-        except httpx.RequestError:
-            raise ResumeAIUpstreamError("Unable to connect to Resume AI provider.")
+        except httpx.TimeoutException as exc:
+            elapsed_ms = round((time.monotonic() - started_at) * 1000.0, 1)
+            logger.warning(
+                "Resume AI request failed: errorClass=TIMEOUT timeoutType=%s elapsedMs=%.1f readTimeoutSec=%s",
+                type(exc).__name__,
+                elapsed_ms,
+                self.timeout.read,
+            )
+            raise ResumeAITimeoutError() from exc
+        except httpx.RequestError as exc:
+            elapsed_ms = round((time.monotonic() - started_at) * 1000.0, 1)
+            logger.warning(
+                "Resume AI request failed: errorClass=UPSTREAM_CONNECTION errorType=%s elapsedMs=%.1f",
+                type(exc).__name__,
+                elapsed_ms,
+            )
+            raise ResumeAIUpstreamError("Unable to connect to Resume AI provider.") from exc
 
+        elapsed_ms = round((time.monotonic() - started_at) * 1000.0, 1)
         if response.status_code == 429:
+            logger.warning(
+                "Resume AI request failed: errorClass=RATE_LIMIT statusCode=429 elapsedMs=%.1f",
+                elapsed_ms,
+            )
             raise ResumeAIRateLimitError()
         if response.status_code != 200:
+            logger.warning(
+                "Resume AI request failed: errorClass=UPSTREAM_HTTP statusCode=%s elapsedMs=%.1f",
+                response.status_code,
+                elapsed_ms,
+            )
             raise ResumeAIUpstreamError(
                 f"Resume AI provider returned HTTP {response.status_code}."
             )
@@ -233,4 +373,4 @@ class ResumeAIService:
         except ValueError:
             raise ResumeAIResponseError("Resume AI provider returned non-JSON HTTP body.")
 
-        return self._extract_structured_json(raw_json)
+        return self._extract_structured_json(raw_json, elapsed_ms=elapsed_ms)

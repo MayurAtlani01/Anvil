@@ -12,6 +12,7 @@ import { ModeSwitchToast, ActiveMode } from './ModeSwitchToast';
 import { onRuntimeMessage } from '@/messaging/helpers';
 import { annotationsService } from '@/services';
 import { getAccentStyles, getAccentSurface } from '@/utils/color';
+import { INTERVIEW_NAV_STORAGE_KEY, InterviewNavState, mapFeatureToInterviewNav } from '@/store/useInterviewStore';
 import contentStyles from './content.css?inline';
 
 const SHADOW_HOST_ID = 'anvil-learning-shadow-root';
@@ -111,6 +112,12 @@ function ContentApp() {
   const [readingTarget, setReadingTarget] = useState<ReadingTarget | null>(null);
   const [popupSubView, setPopupSubView] = useState<PopupSubView>('meaning');
   const popupSubViewRef = useRef<PopupSubView>('meaning');
+  const interviewNavRef = useRef<InterviewNavState | null>(null);
+  const isSidePanelOpenRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    isSidePanelOpenRef.current = isSidePanelOpen;
+  }, [isSidePanelOpen]);
   const currentTargetTextRef = useRef<string>('');
 
   useEffect(() => {
@@ -143,6 +150,7 @@ function ContentApp() {
         'anvil_accent_color',
         'anvil_sidepanel_open',
         'anvil_active_reading_feature',
+        INTERVIEW_NAV_STORAGE_KEY,
       ], (res) => {
         if (res.anvil_mode) {
           setActiveMode(res.anvil_mode as 'reading' | 'interview' | 'exam');
@@ -164,8 +172,16 @@ function ContentApp() {
         if (res.anvil_accent_color) {
           setAccentColor(res.anvil_accent_color);
         }
+        if (res[INTERVIEW_NAV_STORAGE_KEY]) {
+          interviewNavRef.current = res[INTERVIEW_NAV_STORAGE_KEY] as InterviewNavState;
+        }
         if (res.anvil_sidepanel_open !== undefined) {
-          setIsSidePanelOpen(Boolean(res.anvil_sidepanel_open));
+          const panelOpen = Boolean(res.anvil_sidepanel_open);
+          setIsSidePanelOpen(panelOpen);
+          isSidePanelOpenRef.current = panelOpen;
+          if (panelOpen) {
+            setActiveInterviewFeature(interviewNavRef.current?.activeFeature || 'rounds');
+          }
         }
       });
     }
@@ -217,7 +233,17 @@ function ContentApp() {
           setAccentColor(changes.anvil_accent_color.newValue);
         }
         if (changes.anvil_sidepanel_open !== undefined) {
-          setIsSidePanelOpen(Boolean(changes.anvil_sidepanel_open.newValue));
+          const panelOpen = Boolean(changes.anvil_sidepanel_open.newValue);
+          setIsSidePanelOpen(panelOpen);
+          isSidePanelOpenRef.current = panelOpen;
+          setActiveInterviewFeature(panelOpen ? (interviewNavRef.current?.activeFeature || 'rounds') : null);
+        }
+        if (changes[INTERVIEW_NAV_STORAGE_KEY]?.newValue) {
+          const nextNav = changes[INTERVIEW_NAV_STORAGE_KEY].newValue as InterviewNavState;
+          interviewNavRef.current = nextNav;
+          if (isSidePanelOpenRef.current) {
+            setActiveInterviewFeature(nextNav.activeFeature || 'rounds');
+          }
         }
         if (changes.anvil_active_reading_feature !== undefined) {
           setActiveReadingFeature((changes.anvil_active_reading_feature.newValue as CollapsedFeatureId) || null);
@@ -578,6 +604,18 @@ function ContentApp() {
   };
 
   const handleToggleInterviewFeature = (id: InterviewFeatureId) => {
+    const nextNav = mapFeatureToInterviewNav(id, interviewNavRef.current?.questionsView || 'rounds');
+    interviewNavRef.current = nextNav;
+
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ [INTERVIEW_NAV_STORAGE_KEY]: nextNav });
+    }
+
+    if (isSidePanelOpen) {
+      setActiveInterviewFeature(id);
+      return;
+    }
+
     setActiveInterviewFeature((prev) => (prev === id ? null : id));
   };
 
@@ -750,14 +788,20 @@ function ContentApp() {
           <InterviewCollapsedRail
             activeFeature={activeInterviewFeature}
             onToggleFeature={handleToggleInterviewFeature}
-            onExpandDashboard={() => handleToggleDashboard('interview')}
+            onExpandDashboard={() => {
+              if (isSidePanelOpen) {
+                handleToggleDashboard('interview');
+              } else {
+                handleExpandDashboard('interview');
+              }
+            }}
             isSidePanelOpen={isSidePanelOpen}
             onCycleMode={handleCycleMode}
             nextModeName={MODE_DISPLAY_NAMES[NEXT_MODE_MAP['interview']]}
             accentColor={accentColor}
           />
 
-          {activeInterviewFeature && (
+          {activeInterviewFeature && !isSidePanelOpen && (
             <FloatingInterviewCard
               feature={activeInterviewFeature}
               onClose={() => setActiveInterviewFeature(null)}

@@ -1,3 +1,4 @@
+import hashlib
 import io
 from pathlib import Path
 from unittest.mock import patch
@@ -8,7 +9,12 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 import pytest
 from starlette.datastructures import Headers
 
-from app.utils.resume_parser import MAX_PDF_PAGES, normalize_resume_text, parse_resume_upload
+from app.utils.resume_parser import (
+    MAX_EXTRACTED_RESUME_CHARS,
+    MAX_PDF_PAGES,
+    normalize_resume_text,
+    parse_resume_upload,
+)
 from app.utils.resume_upload import validate_resume_upload
 
 
@@ -346,3 +352,113 @@ async def test_no_permanent_files_created_during_parsing(tmp_path, monkeypatch):
 
     after = set(Path(tmp_path).iterdir())
     assert before == after
+
+
+def _generate_incompressible_text(target_length: int) -> str:
+    """Generate deterministic high-entropy text so DOCX/PDF fixtures stay well below ZIP-bomb ratios."""
+    chunks: list[str] = []
+    current = 0
+    counter = 0
+    while current < target_length:
+        token = hashlib.sha256(f"anvil-resume-line-{counter}".encode("utf-8")).hexdigest()
+        piece = f"Line{counter:04d} {token} "
+        chunks.append(piece)
+        current += len(piece)
+        counter += 1
+    return "".join(chunks)[:target_length].rstrip()
+
+
+@pytest.mark.asyncio
+async def test_txt_at_and_above_30000_char_limit():
+    exact_text = "x" * MAX_EXTRACTED_RESUME_CHARS
+    res = await parse_resume_upload(_make_upload("exact.txt", exact_text.encode("utf-8"), "text/plain"))
+    assert res.document_info.extracted_characters == MAX_EXTRACTED_RESUME_CHARS
+
+    over_text = "x" * (MAX_EXTRACTED_RESUME_CHARS + 1)
+    with pytest.raises(HTTPException) as exc:
+        await parse_resume_upload(_make_upload("over.txt", over_text.encode("utf-8"), "text/plain"))
+    assert exc.value.status_code == 413
+    assert "30,000" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_oversized_docx_extracted_content_rejected():
+    oversized_text = _generate_incompressible_text(MAX_EXTRACTED_RESUME_CHARS + 500)
+    assert len(oversized_text) > MAX_EXTRACTED_RESUME_CHARS
+
+    def build(doc: Document):
+        for i in range(0, len(oversized_text), 1000):
+            doc.add_paragraph(oversized_text[i : i + 1000])
+
+    docx_bytes = _build_docx_bytes(build)
+    with pytest.raises(HTTPException) as exc:
+        await parse_resume_upload(_make_upload("oversized.docx", docx_bytes))
+    assert exc.value.status_code == 413
+    assert "30,000" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_oversized_pdf_extracted_content_rejected():
+    # Split 30,500 chars across 5 pages (<= 6 page limit, <= 5 MB)
+    full_text = _generate_incompressible_text(MAX_EXTRACTED_RESUME_CHARS + 500)
+    chunk_size = len(full_text) // 5 + 1
+    pages = [full_text[i : i + chunk_size] for i in range(0, len(full_text), chunk_size)]
+    assert len(pages) <= MAX_PDF_PAGES
+    pdf_bytes = _build_pdf_bytes(pages)
+
+    with pytest.raises(HTTPException) as exc:
+        await parse_resume_upload(_make_upload("oversized.pdf", pdf_bytes, "application/pdf"))
+    assert exc.value.status_code == 413
+    assert "30,000" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_partial_pdf_within_30000_char_limit_remains_supported():
+    pdf_bytes = _build_pdf_bytes(["Backend Python Engineer", None, "Built FastAPI services"])
+    result = await parse_resume_upload(_make_upload("partial_ok.pdf", pdf_bytes, "application/pdf"))
+
+    assert result.document_info.extraction_status == "partial"
+    assert result.document_info.extracted_characters <= MAX_EXTRACTED_RESUME_CHARS
+    assert any("Page 2" in w for w in result.document_info.warnings)
+
+
+def test_normalization_converts_leading_del_bullets_without_corrupting_midline_del():
+    raw = (
+        "Projects\n"
+        "\x7f Built GearGrid backend APIs.\n"
+        "  \x7fWrote 333 Jest tests\x7f.\n"
+        "Mid\x7fWord stays joined\n"
+        "\x7f   \n"
+        "Education\n"
+        "B.Tech Computer Science (2026)"
+    )
+    normalized = normalize_resume_text(raw)
+    assert "- Built GearGrid backend APIs." in normalized
+    assert "- Wrote 333 Jest tests." in normalized
+    assert "MidWord stays joined" in normalized
+    assert "\x7f" not in normalized
+
+
+@pytest.mark.asyncio
+async def test_pdf_del_bullet_glyph_extraction_preserves_bullets():
+    pdf_bytes = _build_pdf_bytes(
+        [
+            "Professional Summary\n"
+            "\x7f Built REST APIs with Express and React.\n"
+            "\x7f Wrote 333 Jest/Supertest tests across 24 suites."
+        ]
+    )
+    parsed = await parse_resume_upload(_make_upload("del_bullets.pdf", pdf_bytes, "application/pdf"))
+    assert "- Built REST APIs with Express and React." in parsed.extracted_text
+    assert "- Wrote 333 Jest/Supertest tests across 24 suites." in parsed.extracted_text
+
+
+def test_normalization_repairs_line_wrapped_hyphenated_words():
+    raw = (
+        "PROJECTS\n"
+        "LumaCart - Responsive Storefront\n"
+        "- Managed Git branches and pull-\nrequest reviews during a 24-hour prototype sprint."
+    )
+    normalized = normalize_resume_text(raw)
+    assert "LumaCart - Responsive Storefront" in normalized
+    assert "pull-request reviews" in normalized

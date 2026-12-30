@@ -37,4 +37,5 @@ export * from './api/exam';
 export * from './api/progress';
 export * from './api/ai';
 export * from './api/aiService';
+export * from './api/resumeATS';
 export * from './storage/storage';

@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import json
 import re
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -23,7 +23,14 @@ from app.schemas.interview import (
     SessionStartRequest,
     AnswerSubmitRequest,
 )
+from app.schemas.resume import (
+    ResumeAnalysisResponse as ResumeATSAnalysisResponse,
+    ResumeReportRequest,
+)
 from app.services.ai_service import ai_service
+from app.services.resume_ai_service import ResumeAIServiceError
+from app.services.resume_pdf_report_service import ResumePDFReportError, ResumePDFReportService
+from app.services.resume_pipeline_service import ResumePipelineService
 
 router = APIRouter(prefix="/api/interview", tags=["Interview Mode"])
 
@@ -658,6 +665,75 @@ def get_resume_history(
     """Retrieve past resume analyses."""
     query = db.query(ResumeAnalysis)
     return query.order_by(ResumeAnalysis.uploaded_at.desc()).all()
+
+
+def get_resume_pipeline_service() -> ResumePipelineService:
+    """Provide a stateless ResumePipelineService instance for dependency injection."""
+    return ResumePipelineService()
+
+
+@router.post(
+    "/resume/ats/analyze",
+    response_model=ResumeATSAnalysisResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def analyze_resume_ats(
+    file: UploadFile = File(...),
+    target_role: str = Form(...),
+    job_description: Optional[str] = Form(None),
+    pipeline_service: ResumePipelineService = Depends(get_resume_pipeline_service),
+):
+    """Run stateless Resume ATS analysis without database persistence or shared AI config."""
+    try:
+        return await pipeline_service.analyze_upload(
+            upload_file=file,
+            target_role=target_role,
+            job_description=job_description,
+        )
+    except ResumeAIServiceError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.message,
+        ) from exc
+
+
+def get_resume_pdf_report_service() -> ResumePDFReportService:
+    """Provide a stateless ResumePDFReportService instance for dependency injection."""
+    return ResumePDFReportService()
+
+
+@router.post(
+    "/resume/ats/report",
+    status_code=status.HTTP_200_OK,
+    responses={
+        200: {
+            "content": {"application/pdf": {}},
+            "description": "Downloadable stateless Resume ATS PDF report.",
+        }
+    },
+)
+def download_resume_ats_report(
+    body: ResumeReportRequest,
+    pdf_service: ResumePDFReportService = Depends(get_resume_pdf_report_service),
+):
+    """Generate and stream an in-memory PDF report from a validated ResumeAnalysisResponse."""
+    try:
+        pdf_bytes = pdf_service.generate_report(body.analysis)
+    except ResumePDFReportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=exc.message,
+        ) from exc
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="ANVIL_Resume_ATS_Report.pdf"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 # ==========================================

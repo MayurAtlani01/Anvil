@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     RESUME_AI_API_KEY: str = ""
     RESUME_AI_PROVIDER: str = "gemini"
     RESUME_AI_MODEL: str = "gemini-3.8-flash"
+    RESUME_AI_MAX_OUTPUT_TOKENS: int = 16384
+    RESUME_AI_READ_TIMEOUT_SECONDS: float = 120.0
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

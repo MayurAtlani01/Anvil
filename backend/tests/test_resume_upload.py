@@ -6,6 +6,7 @@ from starlette.datastructures import Headers
 
 from app.utils.resume_upload import (
     DOCX_MAX_ENTRY_COUNT,
+    MAX_RESUME_FILENAME_CHARS,
     MAX_RESUME_UPLOAD_BYTES,
     validate_resume_upload,
 )
@@ -205,3 +206,48 @@ async def test_docx_archive_safety_limits():
     with pytest.raises(HTTPException) as exc2:
         await validate_resume_upload(upload_bomb)
     assert exc2.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_valid_windows_posix_and_unicode_filenames():
+    pdf_bytes = b"%PDF-1.4\n%%EOF"
+
+    win_res = await validate_resume_upload(_make_upload(r"C:\Users\Student\Documents\resume_2026.pdf", pdf_bytes))
+    assert win_res.file_name == "resume_2026.pdf"
+
+    posix_res = await validate_resume_upload(_make_upload("/home/student/resumes/José_Álvarez_CV.pdf", pdf_bytes))
+    assert posix_res.file_name == "José_Álvarez_CV.pdf"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        "resume\r\n.pdf",
+        "resume\nname.pdf",
+        "resume\x00.pdf",
+        "resume\x7f.pdf",
+        "resume\tname.pdf",
+    ],
+)
+async def test_control_character_filenames_rejected(bad_name):
+    upload = _make_upload(bad_name, b"%PDF-1.4\n%%EOF", "application/pdf")
+    with pytest.raises(HTTPException) as exc:
+        await validate_resume_upload(upload)
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_filename_length_at_and_above_255_chars():
+    pdf_bytes = b"%PDF-1.4\n%%EOF"
+
+    exact_name = ("a" * (MAX_RESUME_FILENAME_CHARS - 4)) + ".pdf"
+    assert len(exact_name) == MAX_RESUME_FILENAME_CHARS
+    res_exact = await validate_resume_upload(_make_upload(exact_name, pdf_bytes, "application/pdf"))
+    assert res_exact.file_name == exact_name
+
+    too_long_name = ("a" * (MAX_RESUME_FILENAME_CHARS - 3)) + ".pdf"
+    assert len(too_long_name) == MAX_RESUME_FILENAME_CHARS + 1
+    with pytest.raises(HTTPException) as exc:
+        await validate_resume_upload(_make_upload(too_long_name, pdf_bytes, "application/pdf"))
+    assert exc.value.status_code == 400

@@ -6,7 +6,6 @@ import {
   Bookmark as BookmarkIcon,
   User,
   X,
-  Upload,
   Play,
   CheckCircle2,
   Mic,
@@ -35,19 +34,14 @@ export const FloatingInterviewCard: React.FC<FloatingInterviewCardProps> = ({
   const [activeSession, setActiveSession] = useState<InterviewSession | null>(null);
   const [history, setHistory] = useState<InterviewSession[]>([]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
-  const [resumeName, setResumeName] = useState<string | null>(null);
   const [answerInput, setAnswerInput] = useState('');
   const [isAnswerSaved, setIsAnswerSaved] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     // Load real data from services
     interviewService.getRounds().then((r) => setRounds(r)).catch(() => {});
     interviewService.getSessionHistory().then((h) => setHistory(h)).catch(() => {});
-    interviewService.getLastResumeAnalysis().then((res) => {
-      if (res?.fileName) setResumeName(res.fileName);
-    }).catch(() => {});
     bookmarksService.list({ contentType: 'question' }).then((bms) => {
       setBookmarks(bms);
     }).catch(() => {});
@@ -86,19 +80,6 @@ export const FloatingInterviewCard: React.FC<FloatingInterviewCardProps> = ({
     }
   };
 
-  const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setIsUploading(true);
-    try {
-      await interviewService.analyzeResume(file.name, '');
-      setResumeName(file.name);
-      setIsUploading(false);
-    } catch {
-      setIsUploading(false);
-    }
-  };
-
   return (
     <div
       className="anvil-floating-card"
@@ -116,7 +97,7 @@ export const FloatingInterviewCard: React.FC<FloatingInterviewCardProps> = ({
           {feature === 'mock' && <User style={{ width: 12, height: 12 }} />}
           <span>
             {feature === 'rounds' && 'Interview Rounds'}
-            {feature === 'resume' && 'Resume Analyzer'}
+            {feature === 'resume' && 'Resume ATS'}
             {feature === 'stats' && 'Improvement Stats'}
             {feature === 'bookmarks' && 'Bookmarked Questions'}
             {feature === 'mock' && 'Mock Interview'}
@@ -211,53 +192,34 @@ export const FloatingInterviewCard: React.FC<FloatingInterviewCardProps> = ({
         </div>
       )}
 
-      {/* FEATURE 2: RESUME ANALYZER */}
+      {/* FEATURE 2: RESUME ATS */}
       {feature === 'resume' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div
-            style={{
-              padding: 16,
-              border: '1.5px dashed #2A2A2A',
-              borderRadius: 12,
-              textAlign: 'center',
-              background: '#1B1B1B',
-            }}
-          >
-            <Upload style={{ width: 24, height: 24, color: 'var(--anvil-accent)', margin: '0 auto 8px' }} />
-            <div style={{ fontSize: 12, fontWeight: 700, color: '#F5F5F5', marginBottom: 2 }}>Resume Parser & Matcher</div>
-            <p style={{ fontSize: 11, color: '#A7A7A7', marginBottom: 10 }}>Upload your resume to align interview questions with your background.</p>
-
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '6px 12px',
-                borderRadius: 8,
-                background: 'var(--anvil-accent-surface)',
-                border: '1px solid var(--anvil-accent)',
-                color: 'var(--anvil-accent)',
-                fontSize: 11,
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              <Upload style={{ width: 12, height: 12 }} />
-              <span>{isUploading ? 'Analyzing File...' : 'Upload Resume (.pdf, .txt)'}</span>
-              <input type="file" accept=".pdf,.doc,.docx,.txt" onChange={handleResumeUpload} style={{ display: 'none' }} />
-            </label>
+        <div
+          style={{
+            padding: 16,
+            border: '1px solid #242424',
+            borderRadius: 12,
+            textAlign: 'center',
+            background: '#1B1B1B',
+          }}
+        >
+          <FileText style={{ width: 24, height: 24, color: 'var(--anvil-accent)', margin: '0 auto 8px' }} />
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#F5F5F5', marginBottom: 4 }}>
+            Stateless Resume ATS
           </div>
-
-          {resumeName ? (
-            <div style={{ padding: '10px 12px', background: '#1B1B1B', border: '1px solid #242424', borderRadius: 10 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--anvil-accent)', marginBottom: 2 }}>Current Active Resume</div>
-              <div style={{ fontSize: 12, color: '#F5F5F5', fontWeight: 600 }}>{resumeName}</div>
-              <div style={{ fontSize: 10, color: '#737373', marginTop: 2 }}>Indexed for question customization.</div>
-            </div>
-          ) : (
-            <div style={{ fontSize: 11, color: '#737373', textAlign: 'center', padding: '12px 0' }}>
-              No resume uploaded yet.
-            </div>
+          <p style={{ fontSize: 11, color: '#A7A7A7', lineHeight: 1.4, marginBottom: 12 }}>
+            Upload a PDF, DOCX, or TXT resume in the Side Panel to run role-based ATS scoring.
+          </p>
+          {onExpandToSidePanel && (
+            <button
+              type="button"
+              onClick={onExpandToSidePanel}
+              className="anvil-btn-primary"
+              style={{ margin: '0 auto' }}
+            >
+              <ExternalLink style={{ width: 11, height: 11 }} />
+              <span>Open Resume ATS in Side Panel</span>
+            </button>
           )}
         </div>
       )}

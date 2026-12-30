@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 import io
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import zipfile
 import zlib
 from fastapi import HTTPException, UploadFile, status
@@ -8,6 +8,7 @@ from fastapi import HTTPException, UploadFile, status
 from app.schemas.resume import ResumeFileType
 
 MAX_RESUME_UPLOAD_BYTES: int = 5 * 1024 * 1024  # 5 MB
+MAX_RESUME_FILENAME_CHARS: int = 255
 READ_CHUNK_BYTES: int = 64 * 1024  # 64 KB
 
 ALLOWED_RESUME_EXTENSIONS: dict[str, ResumeFileType] = {
@@ -42,12 +43,25 @@ def _extract_safe_filename(raw_filename: str | None) -> str:
             detail="Uploaded file must include a valid filename.",
         )
 
-    safe_name = Path(raw_filename.strip().replace("\\", "/")).name.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_filename):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded filename contains invalid control characters.",
+        )
+
+    safe_name = PurePosixPath(raw_filename.strip().replace("\\", "/")).name.strip()
     if not safe_name or safe_name in {".", ".."}:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded file must include a valid filename.",
         )
+
+    if len(safe_name) > MAX_RESUME_FILENAME_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Uploaded filename exceeds the {MAX_RESUME_FILENAME_CHARS}-character maximum length.",
+        )
+
     return safe_name
 
 

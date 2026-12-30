@@ -1,23 +1,62 @@
 import { create } from 'zustand';
-import { DifficultyLevel, InterviewRound, InterviewSession, Question, ResumeAnalysis } from '@/types';
+import { DifficultyLevel, InterviewRound, InterviewSession, Question } from '@/types';
 import { interviewService, progressService } from '@/services';
+import { storage } from '@/services/storage/storage';
+
+export type InterviewSubTab = 'questions' | 'mock' | 'resume' | 'history';
+export type InterviewQuestionsView = 'rounds' | 'bookmarked';
+export type InterviewSidebarFeature = 'rounds' | 'resume' | 'stats' | 'bookmarks' | 'mock';
+
+export interface InterviewNavState {
+  activeFeature: InterviewSidebarFeature;
+  activeSubTab: InterviewSubTab;
+  questionsView: InterviewQuestionsView;
+}
+
+export const INTERVIEW_NAV_STORAGE_KEY = 'anvil_interview_nav';
+
+const FEATURE_TO_SUBTAB: Record<InterviewSidebarFeature, { activeSubTab: InterviewSubTab; questionsView?: InterviewQuestionsView }> = {
+  rounds: { activeSubTab: 'questions', questionsView: 'rounds' },
+  bookmarks: { activeSubTab: 'questions', questionsView: 'bookmarked' },
+  mock: { activeSubTab: 'mock' },
+  resume: { activeSubTab: 'resume' },
+  stats: { activeSubTab: 'history' },
+};
+
+export function mapFeatureToInterviewNav(
+  feature: InterviewSidebarFeature,
+  currentQuestionsView: InterviewQuestionsView = 'rounds'
+): InterviewNavState {
+  const mapped = FEATURE_TO_SUBTAB[feature] || FEATURE_TO_SUBTAB.rounds;
+  return {
+    activeFeature: feature,
+    activeSubTab: mapped.activeSubTab,
+    questionsView: mapped.questionsView ?? currentQuestionsView,
+  };
+}
 
 interface InterviewState {
   rounds: InterviewRound[];
   questions: Question[];
   activeSession: InterviewSession | null;
   history: InterviewSession[];
-  resumeAnalysis: ResumeAnalysis | null;
   selectedDifficulty: DifficultyLevel | 'all';
   selectedRoundId: string;
+  activeFeature: InterviewSidebarFeature;
+  activeSubTab: InterviewSubTab;
+  questionsView: InterviewQuestionsView;
   isEvaluatingAnswer: boolean;
   isLoading: boolean;
   sessionError: string | null;
   loadInitialData: () => Promise<void>;
+  hydrateNav: () => Promise<void>;
+  applyNavState: (nav: Partial<InterviewNavState>, persist?: boolean) => void;
+  selectSidebarFeature: (feature: InterviewSidebarFeature, persist?: boolean) => void;
+  setActiveSubTab: (subTab: InterviewSubTab, persist?: boolean) => void;
+  setQuestionsView: (view: InterviewQuestionsView, persist?: boolean) => void;
   startInterview: (roundId: string, difficulty?: DifficultyLevel | 'all') => Promise<InterviewSession>;
   submitAnswer: (answerText: string) => Promise<void>;
   finishSession: () => Promise<InterviewSession>;
-  analyzeResume: (fileName: string, content: string) => Promise<ResumeAnalysis>;
   setSelectedDifficulty: (difficulty: DifficultyLevel | 'all') => void;
   setSelectedRoundId: (roundId: string) => void;
   resetActiveSession: () => void;
@@ -28,25 +67,97 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
   questions: [],
   activeSession: null,
   history: [],
-  resumeAnalysis: null,
   selectedDifficulty: 'all',
   selectedRoundId: 'round-dsa',
+  activeFeature: 'rounds',
+  activeSubTab: 'questions',
+  questionsView: 'rounds',
   isEvaluatingAnswer: false,
   isLoading: false,
   sessionError: null,
+
+  hydrateNav: async () => {
+    try {
+      const saved = await storage.get<Partial<InterviewNavState> | null>(INTERVIEW_NAV_STORAGE_KEY, null);
+      if (saved) {
+        const activeFeature = saved.activeFeature || 'rounds';
+        const fallback = mapFeatureToInterviewNav(activeFeature, saved.questionsView || 'rounds');
+        set({
+          activeFeature,
+          activeSubTab: saved.activeSubTab || fallback.activeSubTab,
+          questionsView: saved.questionsView || fallback.questionsView,
+        });
+      }
+    } catch (err) {
+      console.error('[InterviewStore] Failed to hydrate nav state:', err);
+    }
+  },
+
+  applyNavState: (nav, persist = false) => {
+    const state = get();
+    const next: InterviewNavState = {
+      activeFeature: nav.activeFeature ?? state.activeFeature,
+      activeSubTab: nav.activeSubTab ?? state.activeSubTab,
+      questionsView: nav.questionsView ?? state.questionsView,
+    };
+    set(next);
+    if (persist) {
+      storage.set(INTERVIEW_NAV_STORAGE_KEY, next);
+    }
+  },
+
+  selectSidebarFeature: (feature, persist = true) => {
+    const next = mapFeatureToInterviewNav(feature, get().questionsView);
+    set(next);
+    if (persist) {
+      storage.set(INTERVIEW_NAV_STORAGE_KEY, next);
+    }
+  },
+
+  setActiveSubTab: (activeSubTab, persist = true) => {
+    const { questionsView } = get();
+    const activeFeature: InterviewSidebarFeature =
+      activeSubTab === 'questions'
+        ? questionsView === 'bookmarked'
+          ? 'bookmarks'
+          : 'rounds'
+        : activeSubTab === 'mock'
+        ? 'mock'
+        : activeSubTab === 'resume'
+        ? 'resume'
+        : 'stats';
+    const next: InterviewNavState = { activeFeature, activeSubTab, questionsView };
+    set(next);
+    if (persist) {
+      storage.set(INTERVIEW_NAV_STORAGE_KEY, next);
+    }
+  },
+
+  setQuestionsView: (questionsView, persist = true) => {
+    const { activeSubTab } = get();
+    const activeFeature: InterviewSidebarFeature =
+      activeSubTab === 'questions'
+        ? questionsView === 'bookmarked'
+          ? 'bookmarks'
+          : 'rounds'
+        : get().activeFeature;
+    const next: InterviewNavState = { activeFeature, activeSubTab, questionsView };
+    set(next);
+    if (persist) {
+      storage.set(INTERVIEW_NAV_STORAGE_KEY, next);
+    }
+  },
 
   loadInitialData: async () => {
     set({ isLoading: true, sessionError: null });
     try {
       const rounds = await interviewService.getRounds();
       const history = await interviewService.getSessionHistory();
-      const resumeAnalysis = await interviewService.getLastResumeAnalysis();
       const questions = await interviewService.getQuestionsForRound('round-dsa');
 
       set({
         rounds,
         history,
-        resumeAnalysis,
         questions,
         isLoading: false,
       });
@@ -117,25 +228,6 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
 
     set({ activeSession: finished, history });
     return finished;
-  },
-
-  analyzeResume: async (fileName, content) => {
-    set({ isLoading: true });
-    try {
-      const analysis = await interviewService.analyzeResume(fileName, content);
-      await progressService.recordActivity({
-        mode: 'interview',
-        activityType: 'resume_analyzed',
-        score: analysis.overallFitScore,
-        metadata: { fileName },
-      });
-      set({ resumeAnalysis: analysis, isLoading: false });
-      return analysis;
-    } catch (err) {
-      console.error('[InterviewStore] Resume analysis failed:', err);
-      set({ isLoading: false });
-      throw err;
-    }
   },
 
   setSelectedDifficulty: (selectedDifficulty) => set({ selectedDifficulty }),

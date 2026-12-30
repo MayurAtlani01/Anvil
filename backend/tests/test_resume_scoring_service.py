@@ -175,8 +175,8 @@ def test_verified_vs_unverified_demonstrated_and_partial_skill_scoring():
 def test_project_scoring_with_and_without_jd_and_no_projects():
     service = ResumeScoringService()
 
-    # With JD: verified evidence (25) + 1 matched tech req ("Python" -> round(50 * 1/3) = 17) = 42
-    # (descriptionSummary and contributions in _sample_draft_dict are not verbatim in the quote)
+    # With JD: verified evidence (25) + 2 matched tech reqs ("Python", "PostgreSQL" in Projects block -> round(50 * 2/3) = 33) = 58
+    # (descriptionSummary and contributions in _sample_draft_dict contain unverified phrases)
     res_jd = service.score(
         draft=_verified_draft(with_jd=True),
         document_info=_doc_info(),
@@ -185,9 +185,9 @@ def test_project_scoring_with_and_without_jd_and_no_projects():
         job_description_provided=True,
     )
     proj_jd = next(d for d in res_jd.dimensions if d.key == "project_relevance")
-    assert proj_jd.score == 42
+    assert proj_jd.score == 58
 
-    # Without JD: verified_ev(20) + proportional technologies(round(20 * 2/3) = 13) = 33
+    # Without JD: verified_ev(20) + all 3 project-block technologies (Python, FastAPI, PostgreSQL -> 20) = 40
     res_no_jd = service.score(
         draft=_verified_draft(with_jd=False),
         document_info=_doc_info(),
@@ -196,7 +196,7 @@ def test_project_scoring_with_and_without_jd_and_no_projects():
         job_description_provided=False,
     )
     proj_no_jd = next(d for d in res_no_jd.dimensions if d.key == "project_relevance")
-    assert proj_no_jd.score == 33
+    assert proj_no_jd.score == 40
 
     # No projects -> 0 with honest explanation
     draft_no_proj = _verified_draft(with_jd=False, mutate=lambda r: r["candidateProfile"].__setitem__("projects", []))
@@ -402,6 +402,16 @@ def test_project_technology_evidence_gating_and_boundaries():
     )
 
     def setup_proj(raw):
+        raw["candidateProfile"]["skills"] = [
+            {
+                "name": "Go",
+                "category": "programming_language",
+                "evidenceLevel": "mentioned",
+                "supportingEvidence": [
+                    {"quote": "- Go, SQL, Kubernetes", "sourceSection": "Skills"}
+                ],
+            }
+        ]
         raw["candidateProfile"]["projects"] = [
             {
                 "name": "Engine",
@@ -1421,3 +1431,334 @@ def test_demonstrated_aws_skill_with_unrelated_python_quote_receives_baseline_po
     assert tech_valid.score == 100
     assert [ev.quote for ev in rr_valid.evidence] == ["Built AWS EC2 deployment scripts."]
     assert [ev.quote for ev in tech_valid.evidence] == ["Built AWS EC2 deployment scripts."]
+
+
+# ---------------------------------------------------------------------------
+# P14.1: Project Section Verification & Readability Extended Heading Tests
+# ---------------------------------------------------------------------------
+
+def test_project_claims_verified_from_extracted_projects_section_without_ai_quotes():
+    service = ResumeScoringService()
+    resume_txt = (
+        "Professional Summary\n"
+        "Final-year Computer Science student focused on backend and full-stack systems.\n\n"
+        "Technical Skills\n"
+        "- Python, C++, Kubernetes\n\n"
+        "Projects\n"
+        "GearGrid | React, Node.js, Express, MongoDB\n"
+        "- Built full-stack e-commerce APIs using Express, Node.js, and JWT authentication.\n"
+        "- Wrote 333 Jest/Supertest tests across 24 suites achieving ~77% line coverage.\n\n"
+        "Certification\n"
+        "- Cloud Foundations Certificate (2025)\n\n"
+        "Hackathons & Leadership\n"
+        "- Smart City Hackathon Finalist (2025)\n\n"
+        "Education\n"
+        "B.Tech Computer Science, Apex Institute (2026)"
+    )
+
+    def mutate(raw):
+        raw["candidateProfile"]["projects"] = [
+            {
+                "name": "GearGrid",
+                "descriptionSummary": "Full-stack e-commerce APIs using Express, Node.js, and JWT authentication.",
+                # Kubernetes is ONLY in Technical Skills; GraphQL is absent -> neither should be credited!
+                "technologiesUsed": ["React.js", "Express.js", "Node.js", "MongoDB", "Kubernetes", "GraphQL"],
+                "contributions": [
+                    "Built full-stack e-commerce APIs using Express, Node.js, and JWT authentication.",
+                ],
+                "outcomes": [
+                    "Wrote 333 Jest/Supertest tests across 24 suites achieving ~77% line coverage.",
+                ],
+                # AI omitted most quotes and only gave 1 quote
+                "supportingEvidence": [
+                    {"quote": "GearGrid | React, Node.js, Express, MongoDB", "sourceSection": "Projects"}
+                ],
+                "improvementObservations": [],
+            }
+        ]
+
+    raw = _sample_draft_dict(with_jd=False)
+    mutate(raw)
+    draft = ResumeAIAnalysisDraft.model_validate(raw)
+    verified, _ = verify_analysis_draft(draft, resume_txt)
+
+    res = service.score(
+        draft=verified,
+        document_info=ResumeDocumentInfo(
+            file_name="resume.pdf",
+            file_type="PDF",
+            page_count=1,
+            extracted_characters=len(resume_txt),
+            extraction_status="success",
+            warnings=[],
+        ),
+        extracted_text=resume_txt,
+        target_role="Full Stack Developer",
+        job_description_provided=False,
+    )
+    proj = next(d for d in res.dimensions if d.key == "project_relevance")
+    # 20 evidence + 20 desc + 13 tech (4/6: React.js, Express.js, Node.js, MongoDB; 0 for Kubernetes/GraphQL) + 25 contrib + 15 outcome = 93
+    assert proj.score == 93
+    assert "7/9 project claims/technologies verified" in proj.rationale
+
+
+def test_readability_recognizes_del_bullets_and_extended_headings():
+    service = ResumeScoringService()
+    resume_txt = (
+        "Professional Summary\n"
+        "Backend engineer.\n\n"
+        "Technical Skills\n"
+        "\x7f Python, FastAPI, PostgreSQL\n\n"
+        "Projects\n"
+        "\x7f Built REST APIs using FastAPI and Python.\n"
+        "\x7f Used PostgreSQL for persistent storage.\n\n"
+        "Certification\n"
+        "\x7f Backend Certificate\n\n"
+        "Hackathons & Leadership\n"
+        "\x7f Organized campus hackathon (2025)\n\n"
+        "Education\n"
+        "B.Tech CS, State University (2026)"
+    )
+    draft = _verified_draft(with_jd=False)
+    res = service.score(
+        draft=draft,
+        document_info=ResumeDocumentInfo(
+            file_name="resume.pdf",
+            file_type="PDF",
+            page_count=1,
+            extracted_characters=len(resume_txt),
+            extraction_status="success",
+            warnings=[],
+        ),
+        extracted_text=resume_txt,
+        target_role="Backend Engineer",
+        job_description_provided=False,
+    )
+    readability = next(d for d in res.dimensions if d.key == "resume_readability")
+    assert readability.score == 100
+    assert "6 section heading(s), 5 bullet line(s)" in readability.rationale
+
+
+# ---------------------------------------------------------------------------
+# P14.1.1: Final Evidence Attribution & Classification Hardening Tests
+# ---------------------------------------------------------------------------
+
+def test_skills_section_only_quotes_score_mentioned_tier_in_technical_evidence():
+    service = ResumeScoringService()
+    resume_txt = (
+        "Technical Skills\n"
+        "Languages: C, C++, Java, Python, SQL\n\n"
+        "Projects\n"
+        "GearGrid | Express, Node.js\n"
+        "- Built backend services with Express and Node.js.\n\n"
+        "Education\nB.Tech CS, State University (2026)"
+    )
+
+    def mutate(raw):
+        raw["candidateProfile"]["skills"] = [
+            {
+                "name": name,
+                "category": "programming_language",
+                "evidenceLevel": "demonstrated",
+                "supportingEvidence": [
+                    {"quote": "Languages: C, C++, Java, Python, SQL", "sourceSection": "Projects"}
+                ],
+            }
+            for name in ("C", "C++", "Java", "Python", "SQL")
+        ]
+
+    draft = _verified_draft(with_jd=False, mutate=mutate)
+    # _verified_draft uses SAMPLE_RESUME_TEXT, so test verify_analysis_draft + score directly with resume_txt:
+    raw = _sample_draft_dict(with_jd=False)
+    mutate(raw)
+    verified, _ = verify_analysis_draft(ResumeAIAnalysisDraft.model_validate(raw), resume_txt)
+    res = service.score(
+        draft=verified,
+        document_info=ResumeDocumentInfo(
+            file_name="resume.pdf",
+            file_type="PDF",
+            page_count=1,
+            extracted_characters=len(resume_txt),
+            extraction_status="success",
+            warnings=[],
+        ),
+        extracted_text=resume_txt,
+        target_role="Backend Engineer",
+        job_description_provided=False,
+    )
+    tech_dim = next(d for d in res.dimensions if d.key == "technical_evidence")
+    assert tech_dim.score == 25
+    assert "0 demonstrated in resume (100 pts)" in tech_dim.rationale
+    assert "5 listed in resume without demonstrated usage (25 pts)" in tech_dim.rationale
+
+
+def test_project_isolation_blocks_geargrid_quote_on_seatseal():
+    service = ResumeScoringService()
+    resume_txt = (
+        "Skills\n"
+        "- Python, FastAPI, Express, React\n\n"
+        "Projects\n"
+        "GearGrid | Express, React, MongoDB\n"
+        "- Built checkout service using Express and React.\n\n"
+        "SeatSeal | Python, FastAPI\n"
+        "- Built seat booking validation endpoints.\n\n"
+        "Education\nB.Tech CS, State University (2026)"
+    )
+
+    def mutate(raw):
+        raw["candidateProfile"]["projects"] = [
+            {
+                "name": "SeatSeal",
+                # Claims derived from SeatSeal vs GearGrid cross-contamination!
+                "descriptionSummary": "Built seat booking validation endpoints.",
+                "technologiesUsed": ["Python", "FastAPI", "Express", "React"],
+                "contributions": [
+                    "Built seat booking validation endpoints.",
+                    "Built checkout service using Express and React.",
+                ],
+                "outcomes": [],
+                "supportingEvidence": [
+                    # AI mistakenly attached GearGrid's verified quote to SeatSeal!
+                    {"quote": "Built checkout service using Express and React.", "sourceSection": "Projects"},
+                    {"quote": "Built seat booking validation endpoints.", "sourceSection": "Projects"},
+                ],
+                "improvementObservations": [],
+            }
+        ]
+
+    raw = _sample_draft_dict(with_jd=False)
+    mutate(raw)
+    verified, _ = verify_analysis_draft(ResumeAIAnalysisDraft.model_validate(raw), resume_txt)
+    res = service.score(
+        draft=verified,
+        document_info=ResumeDocumentInfo(
+            file_name="resume.pdf",
+            file_type="PDF",
+            page_count=1,
+            extracted_characters=len(resume_txt),
+            extraction_status="success",
+            warnings=[],
+        ),
+        extracted_text=resume_txt,
+        target_role="Backend Engineer",
+        job_description_provided=False,
+    )
+    proj = next(d for d in res.dimensions if d.key == "project_relevance")
+    # 20 verified evidence + 20 desc + 10 tech (2/4: Python & FastAPI only) + 12 contrib (1/2) = 62
+    assert proj.score == 62
+    assert "4/7 project claims/technologies verified" in proj.rationale
+    assert [ev.quote for ev in proj.evidence] == ["Built seat booking validation endpoints."]
+
+
+def test_cross_bullet_claim_synthesis_rejected_while_wrapped_bullet_supported():
+    service = ResumeScoringService()
+    resume_txt = (
+        "Skills\n"
+        "- Express, JWT, Jest, PostgreSQL\n\n"
+        "Projects\n"
+        "GearGrid | Express, Node.js, PostgreSQL\n"
+        "- Built REST APIs with Express\n"
+        "  and JWT authentication.\n"
+        "- Wrote 333 Jest tests\n"
+        "  with PostgreSQL storage.\n\n"
+        "Education\nB.Tech CS, State University (2026)"
+    )
+
+    def mutate(raw):
+        raw["candidateProfile"]["projects"] = [
+            {
+                "name": "GearGrid",
+                # Valid wrapped bullet 1 matches cleanly:
+                "descriptionSummary": "Built REST APIs with Express and JWT authentication.",
+                "technologiesUsed": ["Express", "Node.js", "PostgreSQL"],
+                "contributions": [
+                    # Valid wrapped bullet 1:
+                    "Built REST APIs with Express and JWT authentication.",
+                    # Fabricated cross-bullet synthesis combining bullet 1 ("Built REST APIs with Express")
+                    # and bullet 2 ("with PostgreSQL storage"): MUST FAIL!
+                    "Built REST APIs with Express with PostgreSQL storage.",
+                ],
+                "outcomes": [
+                    # Valid wrapped bullet 2:
+                    "Wrote 333 Jest tests with PostgreSQL storage.",
+                    # Fabricated cross-bullet synthesis combining bullet 2 + bullet 1: MUST FAIL!
+                    "Wrote 333 Jest tests and JWT authentication.",
+                ],
+                "supportingEvidence": [
+                    {"quote": "GearGrid | Express, Node.js, PostgreSQL", "sourceSection": "Projects"}
+                ],
+                "improvementObservations": [],
+            }
+        ]
+
+    raw = _sample_draft_dict(with_jd=False)
+    mutate(raw)
+    verified, _ = verify_analysis_draft(ResumeAIAnalysisDraft.model_validate(raw), resume_txt)
+    res = service.score(
+        draft=verified,
+        document_info=ResumeDocumentInfo(
+            file_name="resume.pdf",
+            file_type="PDF",
+            page_count=1,
+            extracted_characters=len(resume_txt),
+            extraction_status="success",
+            warnings=[],
+        ),
+        extracted_text=resume_txt,
+        target_role="Backend Engineer",
+        job_description_provided=False,
+    )
+    proj = next(d for d in res.dimensions if d.key == "project_relevance")
+    # 20 evidence + 20 desc + 20 tech (3/3) + 12 contrib (1/2) + 8 outcome (1/2) = 80
+    assert proj.score == 80
+    assert "6/8 project claims/technologies verified" in proj.rationale
+
+
+# ---------------------------------------------------------------------------
+# P14.1.2: Coherent Unit Quote Attribution Regression Tests
+# ---------------------------------------------------------------------------
+
+def test_ai_quote_spanning_separate_source_units_rejected_while_wrapped_bullet_kept():
+    from app.services.resume_scoring_service import _project_evidence_pool
+
+    resume_txt = (
+        "Projects\n"
+        "GearGrid | Express, Node.js\n"
+        "- Built REST APIs with Express\n"
+        "  and JWT authentication.\n"
+        "- Wrote 333 Jest tests with PostgreSQL.\n\n"
+        "Education\nB.Tech CS, State University (2026)"
+    )
+    cross_unit_quote = "- Built REST APIs with Express\n  and JWT authentication.\n- Wrote 333 Jest tests with PostgreSQL."
+    wrapped_bullet_quote = "Built REST APIs with Express\n  and JWT authentication."
+
+    def mutate(raw):
+        raw["candidateProfile"]["projects"] = [
+            {
+                "name": "GearGrid",
+                "descriptionSummary": "GearGrid project",
+                "technologiesUsed": ["Express", "Node.js", "PostgreSQL"],
+                "contributions": ["Built REST APIs with Express and JWT authentication."],
+                "outcomes": ["Wrote 333 Jest tests with PostgreSQL."],
+                "supportingEvidence": [
+                    {"quote": cross_unit_quote, "sourceSection": "Projects"},
+                    {"quote": wrapped_bullet_quote, "sourceSection": "Projects"},
+                ],
+                "improvementObservations": [],
+            }
+        ]
+
+    raw = _sample_draft_dict(with_jd=False)
+    mutate(raw)
+    verified, _ = verify_analysis_draft(ResumeAIAnalysisDraft.model_validate(raw), resume_txt)
+    project = verified.candidate_profile.projects[0]
+    # Even though verify_quote marks both verbatim substrings is_verified=True,
+    # _project_evidence_pool rejects the cross-unit quote and attributes only the wrapped single-bullet quote.
+    assert project.supporting_evidence[0].is_verified is True
+    assert project.supporting_evidence[1].is_verified is True
+
+    _, attributed_ev, has_proof = _project_evidence_pool(
+        project, resume_txt, verified.candidate_profile.projects
+    )
+    assert has_proof is True
+    assert [ev.quote for ev in attributed_ev] == [wrapped_bullet_quote]

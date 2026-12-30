@@ -126,20 +126,6 @@ export interface InterviewSession {
   };
 }
 
-export interface ResumeAnalysis {
-  id: string;
-  fileName: string;
-  uploadedAt: string;
-  overallFitScore: number;
-  targetRole: string;
-  keyStrengths: string[];
-  skillGaps: string[];
-  recommendedRounds: string[];
-  matchingKeywords: string[];
-  suggestedActionItems: string[];
-  sampleQuestions: string[];
-}
-
 export interface Formula {
   id: string;
   name: string;

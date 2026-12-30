@@ -1,14 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Play, FileText, CheckCircle2, Upload, Sparkles, Trophy, ArrowLeft, Mic, AlertCircle, Plus } from 'lucide-react';
+import { Play, CheckCircle2, ArrowLeft, Mic, AlertCircle } from 'lucide-react';
 import { useInterviewStore } from '@/store/useInterviewStore';
 import { useToastStore } from '@/store/useToastStore';
 import { QuestionCard } from '@/components/QuestionCard';
 import { DifficultySelector } from '@/components/DifficultySelector';
-import { AIResponse } from '@/components/AIResponse';
 import { Filters } from '@/components/Filters';
 import { EmptyState } from '@/components/EmptyState';
+import { ResumeATSPanel } from '@/components/ResumeATSPanel';
 import { formatTimeAgo } from '@/utils/cn';
-import { cn } from '@/utils/cn';
 
 export const InterviewView: React.FC = () => {
   const {
@@ -16,14 +15,12 @@ export const InterviewView: React.FC = () => {
     questions,
     activeSession,
     history,
-    resumeAnalysis,
     selectedDifficulty,
     sessionError,
     loadInitialData,
     startInterview,
     submitAnswer,
     finishSession,
-    analyzeResume,
     setSelectedDifficulty,
     resetActiveSession,
   } = useInterviewStore();
@@ -31,7 +28,6 @@ export const InterviewView: React.FC = () => {
   const { addToast } = useToastStore();
   const [activeTab, setActiveTab] = useState<'rounds' | 'session' | 'resume' | 'stats'>('rounds');
   const [answerInput, setAnswerInput] = useState('');
-  const [isUploadingResume, setIsUploadingResume] = useState(false);
 
   useEffect(() => {
     loadInitialData();
@@ -77,23 +73,6 @@ export const InterviewView: React.FC = () => {
     });
   };
 
-  const handleResumeDrop = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setIsUploadingResume(true);
-    try {
-      await analyzeResume(file.name, '');
-      setIsUploadingResume(false);
-      addToast({
-        type: 'success',
-        message: `Uploaded ${file.name}.`,
-      });
-    } catch {
-      setIsUploadingResume(false);
-    }
-  };
-
   return (
     <div className="space-y-3.5 animate-fade-in text-zinc-900 dark:text-zinc-100">
       {/* Top Filter Bar */}
@@ -101,7 +80,7 @@ export const InterviewView: React.FC = () => {
         <Filters
           options={[
             { id: 'rounds', label: 'Interview Tracks' },
-            { id: 'resume', label: 'Resume Matcher' },
+            { id: 'resume', label: 'Resume ATS' },
             { id: 'stats', label: 'Session History' },
             ...(activeSession ? [{ id: 'session', label: 'Active Session' }] : []),
           ]}
@@ -255,62 +234,8 @@ export const InterviewView: React.FC = () => {
         </div>
       )}
 
-      {/* VIEW: RESUME ANALYZER */}
-      {activeTab === 'resume' && (
-        <div className="space-y-3">
-          {/* File Upload Dropzone */}
-          <div className="p-4 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-850/50 text-center space-y-2">
-            <Upload className="w-6 h-6 text-zinc-400 mx-auto" />
-            <div>
-              <div className="text-xs font-semibold">Resume Parser & Matcher</div>
-              <div className="text-2xs text-zinc-400 mt-0.5">
-                Upload a resume to pair with your practice sessions
-              </div>
-            </div>
-
-            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 rounded border border-brand-200 dark:border-brand-800 cursor-pointer transition-colors">
-              <Upload className="w-3.5 h-3.5" />
-              <span>{isUploadingResume ? 'Processing File...' : 'Upload Resume File'}</span>
-              <input
-                type="file"
-                accept=".pdf,.doc,.docx,.txt"
-                onChange={handleResumeDrop}
-                className="hidden"
-              />
-            </label>
-          </div>
-
-          {/* Real Resume Status Output */}
-          {resumeAnalysis ? (
-            <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-3 shadow-subtle">
-              <div className="flex items-center justify-between pb-2 border-b border-zinc-100 dark:border-zinc-800">
-                <div>
-                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                    {resumeAnalysis.fileName}
-                  </div>
-                  <div className="text-2xs text-zinc-400">
-                    Uploaded {formatTimeAgo(resumeAnalysis.uploadedAt)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-2.5 rounded bg-zinc-50 dark:bg-zinc-850 text-2xs text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-800">
-                <span className="font-semibold text-zinc-800 dark:text-zinc-200 block mb-1">
-                  Backend API Seam:
-                </span>
-                <span>
-                  Resume uploaded and indexed. Connect a backend parser endpoint in settings to generate deep skill gap analysis and automated question recommendations.
-                </span>
-              </div>
-            </div>
-          ) : (
-            <EmptyState
-              title="No resume uploaded"
-              description="Upload your resume to align your practice tracks with target job qualifications."
-            />
-          )}
-        </div>
-      )}
+      {/* VIEW: RESUME ATS */}
+      {activeTab === 'resume' && <ResumeATSPanel />}
 
       {/* VIEW: SESSION HISTORY */}
       {activeTab === 'stats' && (

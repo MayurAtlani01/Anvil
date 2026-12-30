@@ -21,9 +21,17 @@ from app.utils.resume_upload import (
 )
 
 MAX_PDF_PAGES: int = 6
+MAX_EXTRACTED_RESUME_CHARS: int = 30_000
 
 _NON_BREAKING_SPACES = ("\u00a0", "\u2007", "\u202f")
+_UNICODE_HYPHENS = ("\u2010", "\u2011")
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
+# Many PDF generators map bullet glyphs to DEL (U+007F) or geometric/PUA symbols at line starts.
+_LEADING_DEL_BULLET_RE = re.compile(
+    r"^[ \t]*[\x7f\u25a0\u25aa\u25cf\u25e6\u2023\u2043\uf0b7\uf0a7]+[ \t]*(?=\S)",
+    re.MULTILINE,
+)
+_HYPHEN_LINE_WRAP_RE = re.compile(r"(?<=[A-Za-z0-9])[-\u00ad][ \t]*\n[ \t]*(?=[a-z0-9])")
 
 
 @dataclass(frozen=True)
@@ -41,6 +49,12 @@ def normalize_resume_text(text: str) -> str:
 
     for nbsp in _NON_BREAKING_SPACES:
         normalized = normalized.replace(nbsp, " ")
+    for hyphen in _UNICODE_HYPHENS:
+        normalized = normalized.replace(hyphen, "-")
+
+    normalized = _LEADING_DEL_BULLET_RE.sub("- ", normalized)
+    normalized = _HYPHEN_LINE_WRAP_RE.sub("-", normalized)
+    normalized = normalized.replace("\u00ad", "")
 
     # Strip C0 control characters (and DEL) while preserving '\n' and '\t'.
     cleaned_chars = [
@@ -270,6 +284,15 @@ async def parse_resume_upload(
 
     data = await _read_upload_bytes(upload_file)
     extracted_text, page_count, extraction_status, warnings = _PARSERS[validated.file_type](data)
+
+    if len(extracted_text) > MAX_EXTRACTED_RESUME_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=(
+                f"Extracted resume text exceeds the {MAX_EXTRACTED_RESUME_CHARS:,}-character "
+                "maximum limit. Please upload a more concise resume."
+            ),
+        )
 
     doc_info = ResumeDocumentInfo(
         file_name=validated.file_name,

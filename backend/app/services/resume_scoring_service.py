@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from app.schemas.resume import (
     SCORE_DIMENSION_WEIGHTS,
     AssessmentType,
+    CandidateProfile,
     CandidateProject,
     CandidateSkill,
     RequirementMatch,
@@ -15,7 +16,23 @@ from app.schemas.resume import (
 )
 from app.schemas.resume_ai import ResumeAIAnalysisDraft
 from app.services.resume_ai_service import ResumeAIServiceError
-from app.services.resume_evidence_service import normalize_for_evidence_match
+from app.services.resume_evidence_service import (
+    _BULLET_LINE_RE,
+    _claim_supported_by_quotes,
+    _contains_term_with_boundary,
+    _deduplicate_skills,
+    _extract_project_block_lines,
+    _extract_projects_section_lines,
+    _project_evidence_pool,
+    _project_name_anchors,
+    _quote_evidence_tier,
+    _reconcile_skills_with_project_evidence,
+    _skill_has_verified_evidence,
+    _skill_quote_supports_name,
+    _unique_non_empty_terms,
+    _verified_skill_evidence,
+    normalize_for_evidence_match,
+)
 
 # ---------------------------------------------------------------------------
 # Explicit Deterministic Scoring Constants
@@ -34,10 +51,9 @@ TECH_EVIDENCE_PARTIAL_VERIFIED = 60
 TECH_EVIDENCE_MENTIONED_OR_UNVERIFIED = 25
 
 _SECTION_HEADING_RE = re.compile(
-    r"^\s*(?:technical\s+)?(?:skills|projects|experience|work\s+experience|education|summary|profile|certifications|achievements|internships)\b[:\s]*$",
+    r"^\s*(?:(?:technical|core)\s+)?(?:skills|projects?|experience|work\s+experience|education|(?:professional\s+)?summary|profile|certifications?|achievements|internships|hackathons(?:\s*(?:&|and)\s*leadership)?|leadership)\b[:\s]*$",
     re.IGNORECASE | re.MULTILINE,
 )
-_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+\.)\s+\S+", re.MULTILINE)
 _DATE_TOKEN_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 
 
@@ -74,128 +90,10 @@ def _requirement_is_supported(req: RequirementMatch) -> bool:
     return _claim_supported_by_quotes(req.requirement, verified_quotes)
 
 
-def _verified_skill_evidence(skill: CandidateSkill) -> List[ResumeEvidence]:
-    """Return only verified evidence items whose individual quote supports skill.name."""
-    return [
-        ev
-        for ev in skill.supporting_evidence
-        if ev.is_verified and ev.quote.strip() and _claim_supported_by_quotes(skill.name, [ev.quote])
-    ]
-
-
-def _skill_has_verified_evidence(skill: CandidateSkill) -> bool:
-    return bool(_verified_skill_evidence(skill))
-
-
-def _deduplicate_skills(skills: List[CandidateSkill]) -> List[CandidateSkill]:
-    """Deduplicate skills by normalized name, keeping the strongest verified evidence level."""
-    rank = {"demonstrated": 3, "partial": 2, "mentioned": 1}
-    deduped: dict[str, CandidateSkill] = {}
-    for skill in skills:
-        key = normalize_for_evidence_match(skill.name)
-        if not key:
-            continue
-        existing = deduped.get(key)
-        if existing is None:
-            deduped[key] = skill
-            continue
-
-        existing_score = (1 if _skill_has_verified_evidence(existing) else 0, rank.get(existing.evidence_level, 0))
-        new_score = (1 if _skill_has_verified_evidence(skill) else 0, rank.get(skill.evidence_level, 0))
-        merged_ev = [*existing.supporting_evidence, *skill.supporting_evidence]
-        winner = skill if new_score > existing_score else existing
-        deduped[key] = winner.model_copy(update={"supporting_evidence": merged_ev})
-    return list(deduped.values())
-
-
-_STOPWORDS = frozenset(
-    {
-        "a", "an", "the", "and", "or", "of", "in", "on", "for", "with", "to", "by",
-        "at", "from", "as", "is", "are", "was", "were", "be", "that", "this", "it",
-        "i",
-    }
-)
-_SINGLE_CHAR_TECH_TOKENS = frozenset({"c", "r"})
-_CONTENT_TOKEN_RE = re.compile(r"[$€£]?\d+(?:[.,]\d+)?%?(?:[A-Za-z]+)?|\.[A-Za-z0-9]+|[A-Za-z0-9][A-Za-z0-9+#._-]*")
-
-
-def _content_tokens(text: str) -> List[str]:
-    """Extract ordered meaningful whole tokens including single-char tech IDs (C, R) and numbers."""
-    tokens: List[str] = []
-    for raw_tok in _CONTENT_TOKEN_RE.findall(text):
-        tok = raw_tok.rstrip(".,;:!?").casefold()
-        if not tok or tok in _STOPWORDS:
-            continue
-        if len(tok) >= 2 or tok.isdigit() or tok in _SINGLE_CHAR_TECH_TOKENS:
-            tokens.append(tok)
-    return tokens
-
-
-def _is_ordered_token_subsequence(claim_tokens: List[str], quote_tokens: List[str]) -> bool:
-    """Return True if all claim_tokens appear in quote_tokens in order (respecting multiplicity)."""
-    if not claim_tokens or len(claim_tokens) > len(quote_tokens):
-        return False
-    idx = 0
-    for q_tok in quote_tokens:
-        if q_tok == claim_tokens[idx]:
-            idx += 1
-            if idx == len(claim_tokens):
-                return True
-    return False
-
-
 def _proportional_points(max_points: int, supported_count: int, total_count: int) -> int:
     if total_count <= 0 or supported_count <= 0:
         return 0
     return round(max_points * supported_count / total_count)
-
-
-def _claim_supported_by_quotes(claim: str, verified_quotes: List[str]) -> bool:
-    """Deterministically check whether a claim is fully supported by a single verified quote.
-
-    Requires token boundaries on phrase matches and ordered whole-token matching
-    for fallbacks; never uses unrestricted substrings or combines multiple quotes.
-    """
-    cleaned_claim = claim.strip()
-    if not cleaned_claim or not verified_quotes:
-        return False
-
-    norm_claim = normalize_for_evidence_match(cleaned_claim)
-    if not norm_claim:
-        return False
-
-    claim_tokens = _content_tokens(norm_claim)
-
-    for quote in verified_quotes:
-        norm_quote = normalize_for_evidence_match(quote)
-        if not norm_quote:
-            continue
-        if _contains_term_with_boundary(norm_quote, norm_claim):
-            return True
-
-        if not claim_tokens:
-            continue
-        quote_tokens = _content_tokens(norm_quote)
-        if _is_ordered_token_subsequence(claim_tokens, quote_tokens):
-            return True
-
-    return False
-
-
-def _contains_term_with_boundary(text: str, term: str) -> bool:
-    """Match a technology, claim phrase, or requirement name with token boundaries.
-
-    Avoids substring false positives (e.g. 'Go' in 'Google', 'SQL' in 'NoSQL',
-    'Python' in 'Pythonic', 'C' in 'Scala', 'R' in 'REST') while preserving
-    special-character names such as 'C++', 'C#', 'Node.js', and '.NET'.
-    """
-    cleaned = term.strip()
-    if not cleaned or not text:
-        return False
-    prefix = r"(?<![A-Za-z0-9_])" if re.match(r"^[A-Za-z0-9_]", cleaned) else r"(?<![A-Za-z0-9_.])"
-    suffix = r"(?![A-Za-z0-9_+#])" if re.search(r"[A-Za-z0-9_+#]$", cleaned) else r"(?![A-Za-z0-9_])"
-    pattern = rf"{prefix}{re.escape(cleaned)}{suffix}"
-    return bool(re.search(pattern, text, re.IGNORECASE))
 
 
 def _score_label(overall_score: int, assessment_type: AssessmentType) -> str:
@@ -220,6 +118,7 @@ def _score_label(overall_score: int, assessment_type: AssessmentType) -> str:
 def _score_required_skill_coverage(
     draft: ResumeAIAnalysisDraft,
     job_description_provided: bool,
+    extracted_text: str = "",
 ) -> ScoreDimension:
     weight = SCORE_DIMENSION_WEIGHTS["required_skill_coverage"]
 
@@ -302,7 +201,11 @@ def _score_required_skill_coverage(
         )
 
     # Role-readiness mode (no job description provided)
-    skills = _deduplicate_skills(draft.candidate_profile.skills)
+    skills = _reconcile_skills_with_project_evidence(
+        _deduplicate_skills(draft.candidate_profile.skills, extracted_text),
+        draft.candidate_profile.projects,
+        extracted_text,
+    )
     if not skills:
         raise ResumeScoringDataError(
             "Insufficient candidate skill information to compute role-readiness skill coverage."
@@ -310,7 +213,7 @@ def _score_required_skill_coverage(
 
     points = 0
     for skill in skills:
-        has_verified = _skill_has_verified_evidence(skill)
+        has_verified = _skill_has_verified_evidence(skill, extracted_text)
         if skill.evidence_level == "demonstrated" and has_verified:
             points += READINESS_SKILL_DEMONSTRATED
         elif skill.evidence_level == "partial" and has_verified:
@@ -320,7 +223,7 @@ def _score_required_skill_coverage(
 
     score = round(points / len(skills))
     evidence = _deduplicate_verified_evidence(
-        ev for skill in skills for ev in _verified_skill_evidence(skill)
+        ev for skill in skills for ev in _verified_skill_evidence(skill, extracted_text)
     )
     rationale = (
         f"Role-readiness skill-profile evidence coverage across {len(skills)} identified skill(s) "
@@ -341,9 +244,16 @@ def _score_required_skill_coverage(
     )
 
 
-def _score_technical_evidence(draft: ResumeAIAnalysisDraft) -> ScoreDimension:
+def _score_technical_evidence(
+    draft: ResumeAIAnalysisDraft,
+    extracted_text: str = "",
+) -> ScoreDimension:
     weight = SCORE_DIMENSION_WEIGHTS["technical_evidence"]
-    skills = _deduplicate_skills(draft.candidate_profile.skills)
+    skills = _reconcile_skills_with_project_evidence(
+        _deduplicate_skills(draft.candidate_profile.skills, extracted_text),
+        draft.candidate_profile.projects,
+        extracted_text,
+    )
     if not skills:
         raise ResumeScoringDataError(
             "Insufficient technical skill data to compute technical evidence score."
@@ -355,7 +265,7 @@ def _score_technical_evidence(draft: ResumeAIAnalysisDraft) -> ScoreDimension:
     total_points = 0
 
     for skill in skills:
-        has_verified = _skill_has_verified_evidence(skill)
+        has_verified = _skill_has_verified_evidence(skill, extracted_text)
         if skill.evidence_level == "demonstrated" and has_verified:
             demonstrated_verified += 1
             total_points += TECH_EVIDENCE_DEMONSTRATED_VERIFIED
@@ -368,18 +278,19 @@ def _score_technical_evidence(draft: ResumeAIAnalysisDraft) -> ScoreDimension:
 
     score = round(total_points / len(skills))
     evidence = _deduplicate_verified_evidence(
-        ev for skill in skills for ev in _verified_skill_evidence(skill)
+        ev for skill in skills for ev in _verified_skill_evidence(skill, extracted_text)
     )
 
     rationale = (
         f"Evaluated {len(skills)} skill(s) using verified resume excerpts: "
-        f"{demonstrated_verified} demonstrated (100 pts), {partial_verified} partial (60 pts), "
-        f"and {mentioned_or_unverified} mentioned or lacking verified evidence (25 pts)."
+        f"{demonstrated_verified} demonstrated in resume (100 pts), "
+        f"{partial_verified} partially evidenced / currently learning (60 pts), "
+        f"and {mentioned_or_unverified} listed in resume without demonstrated usage (25 pts)."
     )
     improvements: List[str] = []
     if mentioned_or_unverified > 0:
         improvements.append(
-            "Add concrete project or work-experience examples for skills currently only mentioned."
+            "Where listed skills were used in projects or coursework, add a concrete bullet demonstrating that usage."
         )
     if partial_verified > 0:
         improvements.append(
@@ -399,16 +310,42 @@ def _score_technical_evidence(draft: ResumeAIAnalysisDraft) -> ScoreDimension:
     )
 
 
-def _unique_non_empty_terms(items: List[str]) -> List[str]:
-    seen: set[str] = set()
-    unique: List[str] = []
-    for item in items:
-        cleaned = item.strip()
-        key = cleaned.casefold()
-        if cleaned and key not in seen:
-            seen.add(key)
-            unique.append(cleaned)
-    return unique
+def reconcile_candidate_profile_project_evidence(
+    profile: CandidateProfile,
+    extracted_text: str,
+) -> CandidateProfile:
+    """Apply _project_evidence_pool() attribution to CandidateProfile projects before API/PDF output.
+
+    Marks globally verified quotes that belong to a different project or non-project section
+    as is_verified=False while preserving all project fields cleanly.
+    """
+    if not profile.projects:
+        return profile
+
+    updated_projects: List[CandidateProject] = []
+    changed = False
+    for proj in profile.projects:
+        _, attributed_ev, _ = _project_evidence_pool(proj, extracted_text, profile.projects)
+        attributed_keys = {
+            (normalize_for_evidence_match(ev.quote), ev.source_section.strip().lower())
+            for ev in attributed_ev
+        }
+        updated_ev: List[ResumeEvidence] = []
+        proj_changed = False
+        for ev in proj.supporting_evidence:
+            key = (normalize_for_evidence_match(ev.quote), ev.source_section.strip().lower())
+            if ev.is_verified and key not in attributed_keys:
+                updated_ev.append(ev.model_copy(update={"is_verified": False}))
+                proj_changed = True
+            else:
+                updated_ev.append(ev)
+        if proj_changed:
+            updated_projects.append(proj.model_copy(update={"supporting_evidence": updated_ev}))
+            changed = True
+        else:
+            updated_projects.append(proj)
+
+    return profile.model_copy(update={"projects": updated_projects}) if changed else profile
 
 
 def _project_supported_technologies(
@@ -418,18 +355,22 @@ def _project_supported_technologies(
     return [
         tech
         for tech in _unique_non_empty_terms(project.technologies_used)
-        if any(_contains_term_with_boundary(quote, tech) for quote in verified_quotes)
+        if any(_skill_quote_supports_name(tech, quote) for quote in verified_quotes)
     ]
 
 
-def _project_doc_quality_points(project: CandidateProject) -> tuple[int, int, int]:
+def _project_doc_quality_points(
+    project: CandidateProject,
+    extracted_text: str = "",
+    all_projects: Optional[List[CandidateProject]] = None,
+) -> tuple[int, int, int]:
     """100-point proportional claim-verified rubric for a single project (no JD).
 
     Returns (points, supported_claim_count, total_claim_count).
     """
-    verified_quotes = [
-        ev.quote for ev in project.supporting_evidence if ev.is_verified and ev.quote.strip()
-    ]
+    evidence_quotes, _, has_source_proof = _project_evidence_pool(
+        project, extracted_text, all_projects
+    )
     listed_techs = _unique_non_empty_terms(project.technologies_used)
     total_claims = (
         (1 if project.description_summary.strip() else 0)
@@ -437,30 +378,30 @@ def _project_doc_quality_points(project: CandidateProject) -> tuple[int, int, in
         + len(project.contributions)
         + len(project.outcomes)
     )
-    if not verified_quotes:
+    if not has_source_proof or not evidence_quotes:
         return 0, 0, total_claims
 
-    pts = 20  # verified supporting evidence present
+    pts = 20  # verified project evidence present
     supported_claims = 0
 
     if project.description_summary.strip() and _claim_supported_by_quotes(
-        project.description_summary, verified_quotes
+        project.description_summary, evidence_quotes
     ):
         pts += 20
         supported_claims += 1
 
-    supported_techs = _project_supported_technologies(project, verified_quotes)
+    supported_techs = _project_supported_technologies(project, evidence_quotes)
     supported_claims += len(supported_techs)
     pts += _proportional_points(20, len(supported_techs), len(listed_techs))
 
     supported_contribs = sum(
-        1 for c in project.contributions if _claim_supported_by_quotes(c, verified_quotes)
+        1 for c in project.contributions if _claim_supported_by_quotes(c, evidence_quotes)
     )
     supported_claims += supported_contribs
     pts += _proportional_points(25, supported_contribs, len(project.contributions))
 
     supported_outcomes = sum(
-        1 for o in project.outcomes if _claim_supported_by_quotes(o, verified_quotes)
+        1 for o in project.outcomes if _claim_supported_by_quotes(o, evidence_quotes)
     )
     supported_claims += supported_outcomes
     pts += _proportional_points(15, supported_outcomes, len(project.outcomes))
@@ -471,39 +412,41 @@ def _project_doc_quality_points(project: CandidateProject) -> tuple[int, int, in
 def _project_jd_overlap_points(
     project: CandidateProject,
     jd_requirements: List[RequirementMatch],
+    extracted_text: str = "",
+    all_projects: Optional[List[CandidateProject]] = None,
 ) -> tuple[int, int, int]:
     """100-point rubric combining 50 pts proportional claim-verified docs + 50 pts JD tech overlap.
 
     Returns (points, supported_claim_count, total_claim_count).
     """
-    verified_quotes = [
-        ev.quote for ev in project.supporting_evidence if ev.is_verified and ev.quote.strip()
-    ]
+    evidence_quotes, _, has_source_proof = _project_evidence_pool(
+        project, extracted_text, all_projects
+    )
     listed_techs = _unique_non_empty_terms(project.technologies_used)
     total_claims = (
         (1 if project.description_summary.strip() else 0)
         + len(listed_techs)
         + len(project.contributions)
     )
-    if not verified_quotes:
+    if not has_source_proof or not evidence_quotes:
         return 0, 0, total_claims
 
-    doc_pts = 25  # verified supporting evidence present
+    doc_pts = 25  # verified project evidence present
     supported_claims = 0
 
     if project.description_summary.strip() and _claim_supported_by_quotes(
-        project.description_summary, verified_quotes
+        project.description_summary, evidence_quotes
     ):
         doc_pts += 10
         supported_claims += 1
 
     supported_contribs = sum(
-        1 for c in project.contributions if _claim_supported_by_quotes(c, verified_quotes)
+        1 for c in project.contributions if _claim_supported_by_quotes(c, evidence_quotes)
     )
     supported_claims += supported_contribs
     doc_pts += _proportional_points(15, supported_contribs, len(project.contributions))
 
-    supported_techs = _project_supported_technologies(project, verified_quotes)
+    supported_techs = _project_supported_technologies(project, evidence_quotes)
     supported_claims += len(supported_techs)
 
     if not jd_requirements or not supported_techs:
@@ -512,8 +455,8 @@ def _project_jd_overlap_points(
     aligned_reqs = 0
     for req in jd_requirements:
         if any(
-            _contains_term_with_boundary(req.requirement, tech)
-            or _contains_term_with_boundary(tech, req.requirement)
+            _skill_quote_supports_name(tech, req.requirement)
+            or _skill_quote_supports_name(req.requirement, tech)
             for tech in supported_techs
         ):
             aligned_reqs += 1
@@ -526,6 +469,7 @@ def _project_jd_overlap_points(
 def _score_project_relevance(
     draft: ResumeAIAnalysisDraft,
     job_description_provided: bool,
+    extracted_text: str = "",
 ) -> ScoreDimension:
     weight = SCORE_DIMENSION_WEIGHTS["project_relevance"]
     projects = draft.candidate_profile.projects
@@ -554,7 +498,7 @@ def _score_project_relevance(
     )
 
     if job_description_provided:
-        results = [_project_jd_overlap_points(p, jd_reqs) for p in projects]
+        results = [_project_jd_overlap_points(p, jd_reqs, extracted_text, projects) for p in projects]
         scores = [r[0] for r in results]
         total_supported_claims = sum(r[1] for r in results)
         total_claims = sum(r[2] for r in results)
@@ -564,7 +508,7 @@ def _score_project_relevance(
             f"({total_supported_claims}/{total_claims} project claims/technologies verified)."
         )
     else:
-        results = [_project_doc_quality_points(p) for p in projects]
+        results = [_project_doc_quality_points(p, extracted_text, projects) for p in projects]
         scores = [r[0] for r in results]
         total_supported_claims = sum(r[1] for r in results)
         total_claims = sum(r[2] for r in results)
@@ -582,13 +526,28 @@ def _score_project_relevance(
         )
 
     score = round(sum(scores) / len(scores))
-    evidence = _deduplicate_verified_evidence(
-        ev for p in projects for ev in p.supporting_evidence
-    )
+    collected_evidence: List[ResumeEvidence] = []
+    project_proof_flags: List[bool] = []
+    for p in projects:
+        _, attributed_ev, has_proof = _project_evidence_pool(p, extracted_text, projects)
+        project_proof_flags.append(has_proof)
+        if attributed_ev:
+            collected_evidence.extend(attributed_ev)
+        elif has_proof:
+            section_lines = _extract_project_block_lines(p, extracted_text, projects)
+            if section_lines:
+                collected_evidence.append(
+                    ResumeEvidence(
+                        quote=section_lines[0][:280],
+                        source_section="Projects",
+                        is_verified=True,
+                    )
+                )
+    evidence = _deduplicate_verified_evidence(collected_evidence)
     improvements: List[str] = []
     if any(not p.outcomes for p in projects):
         improvements.append("Document concrete outcomes or results where supported by your project work.")
-    if any(not any(ev.is_verified for ev in p.supporting_evidence) for p in projects):
+    if any(not flag for flag in project_proof_flags):
         improvements.append("Ensure project claims include clear, verifiable technical implementation details.")
     if not improvements:
         improvements.append("Highlight architectural tradeoffs and individual ownership in project bullets.")
@@ -607,6 +566,7 @@ def _score_project_relevance(
 def _score_education_experience_relevance(
     draft: ResumeAIAnalysisDraft,
     job_description_provided: bool,
+    extracted_text: str = "",
 ) -> ScoreDimension:
     weight = SCORE_DIMENSION_WEIGHTS["education_experience_relevance"]
     education = draft.candidate_profile.education
@@ -695,8 +655,8 @@ def _score_education_experience_relevance(
                 pts += round(10 * (verified_matched / len(all_reqs)))
         else:
             has_verified_skill_or_project = any(
-                _skill_has_verified_evidence(s) for s in draft.candidate_profile.skills
-            ) or any(_has_verified_evidence(p.supporting_evidence) for p in projects)
+                _skill_has_verified_evidence(s, extracted_text) for s in draft.candidate_profile.skills
+            ) or any(_project_evidence_pool(p, extracted_text, projects)[2] for p in projects)
             if has_verified_skill_or_project:
                 pts += 10
 
@@ -738,7 +698,7 @@ def _score_education_experience_relevance(
         pts = 0
         if verified_edu_entries:
             pts += 55 + best_edu_bonus_pts
-        if any(_has_verified_evidence(p.supporting_evidence) for p in projects):
+        if any(_project_evidence_pool(p, extracted_text, projects)[2] for p in projects):
             pts += 30
 
         score = min(100, pts)
@@ -765,7 +725,7 @@ def _score_education_experience_relevance(
             else "Include relevant coursework, capstone projects, or internships as you gain experience."
         ]
     else:
-        score = 30 if any(_has_verified_evidence(p.supporting_evidence) for p in projects) else 0
+        score = 30 if any(_project_evidence_pool(p, extracted_text, projects)[2] for p in projects) else 0
         rationale = "Neither verified education nor verified work/internship experience details were documented in the resume."
         improvements = [
             "Add an Education section (qualification, institution, field of study) and any internships or experience."
@@ -878,10 +838,10 @@ class ResumeScoringService:
             raise ResumeScoringDataError("Extracted resume text must not be empty.")
 
         dimensions = [
-            _score_required_skill_coverage(draft, job_description_provided),
-            _score_technical_evidence(draft),
-            _score_project_relevance(draft, job_description_provided),
-            _score_education_experience_relevance(draft, job_description_provided),
+            _score_required_skill_coverage(draft, job_description_provided, extracted_text),
+            _score_technical_evidence(draft, extracted_text),
+            _score_project_relevance(draft, job_description_provided, extracted_text),
+            _score_education_experience_relevance(draft, job_description_provided, extracted_text),
             _score_resume_readability(extracted_text, document_info),
         ]
 

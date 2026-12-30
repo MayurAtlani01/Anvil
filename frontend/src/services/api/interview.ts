@@ -1,4 +1,4 @@
-import { InterviewRound, InterviewSession, Question, ResumeAnalysis, DifficultyLevel } from '@/types';
+import { InterviewRound, InterviewSession, Question, DifficultyLevel } from '@/types';
 
 export interface InterviewService {
   getRounds(): Promise<InterviewRound[]>;
@@ -9,6 +9,4 @@ export interface InterviewService {
   finishSession(sessionId: string): Promise<InterviewSession>;
   getSession(sessionId: string): Promise<InterviewSession | null>;
   getSessionHistory(): Promise<InterviewSession[]>;
-  analyzeResume(fileName: string, fileContent: string): Promise<ResumeAnalysis>;
-  getLastResumeAnalysis(): Promise<ResumeAnalysis | null>;
 }

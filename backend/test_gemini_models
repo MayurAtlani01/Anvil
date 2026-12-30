@@ -1,0 +1,43 @@
+import httpx
+from app.core.config import settings
+
+API_KEY = settings.RESUME_AI_API_KEY
+
+if not API_KEY:
+    raise RuntimeError("RESUME_AI_API_KEY is not configured")
+
+models = [    "gemini-3.6-flash"]
+
+payload = {
+    "contents": [
+        {"parts": [{"text": "Reply with exactly OK."}]}
+    ],
+"generationConfig": {
+    "maxOutputTokens": 128,
+    "thinkingConfig": {
+        "thinkingLevel": "LOW"
+    }
+}
+}
+
+for model in models:
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/"
+        f"models/{model}:generateContent"
+    )
+
+    try:
+        response = httpx.post(
+            url,
+            headers={"x-goog-api-key": API_KEY},
+            json=payload,
+            timeout=120.0,
+        )
+
+        print(f"\nMODEL: {model}")
+        print(f"STATUS: {response.status_code}")
+        print(f"RESPONSE: {response.text[:1200]}")
+
+    except httpx.HTTPError as error:
+        print(f"\nMODEL: {model}")
+        print(f"ERROR: {type(error).__name__}: {error}")

@@ -22,7 +22,9 @@ class ResumeAIAnalysisDraft(ResumeBaseModel):
     improvement_areas: List[ResumeObservation] = Field(default_factory=list)
     recommendations: List[ImprovementRecommendation] = Field(default_factory=list)
     learning_roadmap: LearningRoadmap
-    interview_questions: List[InterviewQuestionRecommendation] = Field(default_factory=list)
+    interview_questions: List[InterviewQuestionRecommendation] = Field(
+        ..., min_length=5, max_length=10
+    )
     final_conclusion: ResumeConclusion
 
 
@@ -257,6 +259,8 @@ RESUME_AI_DRAFT_RESPONSE_SCHEMA: Dict[str, Any] = {
         },
         "interviewQuestions": {
             "type": "ARRAY",
+            "minItems": 5,
+            "maxItems": 10,
             "items": {
                 "type": "OBJECT",
                 "properties": {
